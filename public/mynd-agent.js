@@ -6,9 +6,11 @@
 (function () {
   "use strict";
   var APP_ORIGIN = "__APP_ORIGIN__";
-  var VERSION = 4;
+  var VERSION = 5;
   var host = APP_ORIGIN.replace(/^https?:\/\//, "");
   var st = window.__JTM_STATE = window.__JTM_STATE || { acked: false, timer: null };
+  st.progress = st.progress || "";
+  function prog(t) { st.progress = t ? t + " · " + new Date().toLocaleTimeString() : ""; }
   var toApp = function () { var o = null; try { o = window.opener && !window.opener.closed ? window.opener : null; } catch (e) { /* */ } return o || (window.parent !== window ? window.parent : null) || (st.app && !st.app.closed ? st.app : null); };
   var BASE = "/asperm/servlet/ggs.erm.servlet.";
   // servlet -> modes it may be called with (anything else is refused)
@@ -47,9 +49,9 @@
     return { ok: r.ok, status: r.status, text: text };
   }
   async function op(msg) {
-    if (msg.type === "MY_PING") return { ok: true, alive: true, version: VERSION, href: location.href.split("?")[0], page: pageInfo() };
-    if (msg.type === "MY_PASTFORM") return pastForm(msg.data || {}, !!msg.readOnly);
-    if (msg.type === "MY_SUBMITWEEK") return submitWeek(String(msg.monday || ""), !!msg.readOnly);
+    if (msg.type === "MY_PING") return { ok: true, alive: true, version: VERSION, href: location.href.split("?")[0], page: pageInfo(), progress: st.progress };
+    if (msg.type === "MY_PASTFORM") return pastForm(msg.data || {}, !!msg.readOnly).finally(function () { prog(""); });
+    if (msg.type === "MY_SUBMITWEEK") return submitWeek(msg, !!msg.readOnly).finally(function () { prog(""); });
     if (msg.type === "MY_POST") {
       var name = String(msg.servlet || ""), modes = ALLOW[name], mode = modeOf(msg.body);
       if (!modes || modes.indexOf(mode) < 0) return { ok: false, error: "Not allowed: " + name + " / " + mode };
@@ -76,13 +78,14 @@
   }
   // ---------- driving Mynd's own pages in a hidden frame (same site, your session) ----------
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function frame(url) {
+  function frame(url, id, ms) {
+    id = id || "jtm-frame"; ms = ms || 40000;
     return new Promise(function (resolve, reject) {
-      var old = document.getElementById("jtm-frame"); if (old) old.remove();
-      var f = document.createElement("iframe"); f.id = "jtm-frame";
+      var old = document.getElementById(id); if (old) old.remove();
+      var f = document.createElement("iframe"); f.id = id;
       f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups");     // no allow-top-navigation: the form can never reload this tab
       f.style.cssText = "position:fixed;left:-3000px;top:0;width:1200px;height:900px;border:0;visibility:hidden";
-      var t = setTimeout(function () { reject(new Error("Mynd page did not load in 40 s")); }, 40000);
+      var t = setTimeout(function () { reject(new Error("Mynd page did not load in " + Math.round(ms / 1000) + " s")); }, ms);
       f.onload = function () {
         clearTimeout(t);
         try { var w = f.contentWindow; if (!w.document || !w.document.body) throw new Error("empty"); hook(f); resolve(f); }
@@ -96,6 +99,14 @@
     var w = f.contentWindow; f.msgs = f.msgs || [];
     w.alert = function (m) { f.msgs.push(String(m)); }; w.confirm = function (m) { f.msgs.push(String(m)); return true; }; w.prompt = function (m) { f.msgs.push(String(m)); return ""; };
   }
+  /** The same for every same-site frame inside the framed page (they may be created later by Mynd's scripts). */
+  function hookAll(f) {
+    var docs = []; try { docs = docsOf(f.contentDocument); } catch (e) { /* */ }
+    docs.forEach(function (d) { try { var w = d.defaultView; if (w && !w.__jtmHooked) { w.__jtmHooked = 1; w.alert = function (m) { f.msgs.push(String(m)); }; w.confirm = function (m) { f.msgs.push(String(m)); return true; }; w.prompt = function () { return ""; }; } } catch (e) { /* */ } });
+    return docs;
+  }
+  function visible(el) { try { return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length) && el.ownerDocument.defaultView.getComputedStyle(el).visibility !== "hidden"; } catch (e) { return true; } }
+  async function waitFor(fn, ms) { var t0 = Date.now(); for (;;) { var r = null; try { r = fn(); } catch (e) { /* */ } if (r || Date.now() - t0 > ms) return r; await sleep(400); } }
   function waitNav(f, ms) {
     return new Promise(function (resolve) {
       var done = false, t = setTimeout(function () { if (!done) { done = true; resolve(false); } }, ms);
@@ -168,11 +179,11 @@
     var list = controls(doc).filter(function (c) { return (lab.compareDocumentPosition(c) & 4) && (!stop || (c.compareDocumentPosition(stop) & 4)); });
     return { label: lab, list: list };
   }
-  function findForm(timeoutMs) {
+  function findForm(f, timeoutMs) {
     return new Promise(function (resolve) {
       var t0 = Date.now();
       (function look() {
-        var f = document.getElementById("jtm-frame"), docs = [];
+        var docs = [];
         try { docs = docsOf(f.contentDocument); } catch (e) { /* */ }
         var doc = docs.filter(function (d) { return findLabel(d, LABELS.date) && findLabel(d, LABELS.reason); })[0];
         if (doc || Date.now() - t0 > timeoutMs) return resolve({ doc: doc, docs: docs });
@@ -214,8 +225,9 @@
     return function () { window.alert = a; window.confirm = c; };
   }
   async function pastForm(d, readOnly) {
-    var f = await frame("/asperm/servlet/ggs.erm.beans.web.ODRequest?mode=past");
-    var found = await findForm(12000), doc = found.doc;
+    prog(readOnly ? "reading the past-attendance form" : "opening the past-attendance form for " + d.date);
+    var f = await frame("/asperm/servlet/ggs.erm.beans.web.ODRequest?mode=past", readOnly ? "jtm-frame-ro" : "jtm-frame-att");
+    var found = await findForm(f, 12000), doc = found.doc;
     if (!doc) return { ok: false, error: "Mynd's past-attendance form was not found in the page. " + describe(found.docs.length ? found.docs : [f.contentDocument]) };
     var rs = segment(doc, "reason"), reasonSel = rs && rs.list.filter(function (c) { return c.tagName === "SELECT"; })[0];
     var reasons = reasonSel ? [].slice.call(reasonSel.options).map(function (o) { return txt(o); }).filter(Boolean) : [];
@@ -223,6 +235,7 @@
     if (readOnly) return { ok: true, reasons: reasons, approver: txt(apEl).slice(0, 160) };
     var ds = segment(doc, "date"), dateInp = ds && ds.list.filter(function (c) { return c.tagName === "INPUT"; })[0];
     if (!dateInp) return { ok: false, error: "“For date” field not found. " + describe([doc]) };
+    prog("filling the form for " + d.date);
     setInput(dateInp, d.date);
     await sleep(1800);                                 // Mynd reads the planned shift for the date
     var err = setTime(segment(doc, "inT"), d.date, d.inH, d.inM, d.inAP); if (err) return { ok: false, error: "In time: " + err + ". " + describe([doc]) };
@@ -234,33 +247,98 @@
     var btn = submitBtn(doc); if (!btn) return { ok: false, error: "Submit button not found. " + describe([doc]) };
     f.msgs = []; try { var w = doc.defaultView; if (w && w !== f.contentWindow) { w.alert = function (m) { f.msgs.push(String(m)); }; w.confirm = function (m) { f.msgs.push(String(m)); return true; }; } } catch (e) { /* */ }
     var restore = quietTop(f);
+    prog("submitting the request for " + d.date);
     try { var nav = waitNav(f, 20000); btn.click(); var navigated = await nav; await sleep(800); }
     finally { restore(); }
     return { ok: true, navigated: navigated, alerts: f.msgs.slice() };
   }
-  async function submitWeek(monday, readOnly) {
-    var f = await frame("/asperm/servlet/ggs.erm.servlet.timesheet.TimeSheetS?mode=createTimesheet"), doc = f.contentDocument;
+  /** Submit one week. Tries the week's own page first (direct link), then Mynd's timesheet page with the ◀ arrow.
+   *  Every step is time-boxed (about 75 s in total) and reported in st.progress, so the app never waits blindly. */
+  async function submitWeek(m, readOnly) {
+    var monday = String(m.monday || ""), t0 = Date.now(), budget = 75000;
+    var left = function () { return budget - (Date.now() - t0); };
     var MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
-    var headIso = function () {
-      var el = [].slice.call(f.contentDocument.querySelectorAll("td,div,span,th")).filter(function (x) { return /Week No/i.test(txt(x)) && txt(x).length < 90; }).pop();
-      var m = el && txt(el).match(/(\d{1,2})-([A-Za-z]{3})-(\d{4})/); if (!m) return { el: el, iso: "" };
-      var d = new Date(+m[3], MON[m[2].toLowerCase()], +m[1]); return { el: el, iso: d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2), text: txt(el) };
+    var isoOf = function (s) { var x = String(s).match(/(\d{1,2})-([A-Za-z]{3})-(\d{4})/); if (!x || MON[x[2].toLowerCase()] == null) return ""; var d = new Date(+x[3], MON[x[2].toLowerCase()], +x[1]); return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); };
+    var head = function (f) {
+      var docs = hookAll(f);
+      for (var i = 0; i < docs.length; i++) {
+        var el = [].slice.call(docs[i].querySelectorAll("td,div,span,th")).filter(function (x) { return /Week\s*No/i.test(txt(x)) && txt(x).length < 90; }).pop();
+        if (el) return { el: el, doc: docs[i], iso: isoOf(txt(el)), text: txt(el) };
+      }
+      return { el: null, iso: "", text: "" };
     };
-    for (var step = 0; step < 16; step++) {
-      var h = headIso(); if (!h.iso) return { ok: false, error: "Mynd timesheet page: week header not found" };
-      if (h.iso === monday) break;
-      if (h.iso < monday) return { ok: false, error: "Mynd shows week " + h.text + "; JiraTime only goes back to older weeks" };
-      var prev = h.el.querySelector("a,img,span[onclick],*[onclick]") || [].slice.call(f.contentDocument.querySelectorAll("a,img,span,td")).filter(function (x) { return /^[◀◄<]$/.test(txt(x)) || /prev/i.test(x.getAttribute("onclick") || "") || /prev|left/i.test(x.getAttribute("src") || ""); })[0];
-      if (!prev) return { ok: false, error: "Mynd timesheet page: previous-week arrow not found" };
-      var nav = waitNav(f, 6000); prev.click(); await nav; await sleep(1800);
+    var findSubmit = function (f) {
+      var docs = hookAll(f);
+      for (var i = 0; i < docs.length; i++) { var b = submitBtn(docs[i]); if (b && visible(b)) return { doc: docs[i], btn: b }; }
+      return null;
+    };
+    var buttons = function (f) {
+      var out = []; hookAll(f).forEach(function (d) { [].slice.call(d.querySelectorAll("input[type=button],input[type=submit],button")).forEach(function (b) { var t = (b.value || txt(b)).trim(); if (t && out.indexOf(t) < 0) out.push(t); }); });
+      return out.slice(0, 15).join(", ") || "none";
+    };
+    var f = null, hit = null, wk = "";
+    // 1) the week's own page
+    if (m.url && PAGES.some(function (re) { return re.test(m.url); })) {
+      prog("opening week of " + monday + " in Mynd");
+      try {
+        f = await frame(m.url, "jtm-frame-ts", Math.min(25000, left())); f.msgs = [];
+        hit = await waitFor(function () { var h = head(f); if (h.iso && h.iso !== monday) return null; return findSubmit(f); }, Math.min(15000, left()));
+        if (hit) wk = head(f).text || ("week of " + monday);
+      } catch (e) { hit = null; }
     }
-    var hh = headIso(); if (hh.iso !== monday) return { ok: false, error: "Could not open the week of " + monday + " (Mynd shows " + (hh.text || "?") + ")" };
-    var btn = submitBtn(f.contentDocument);
-    if (readOnly) return { ok: true, week: hh.text, canSubmit: !!btn };
-    if (!btn) return { ok: false, error: "Mynd shows no Submit button for this week (already submitted?)" };
-    f.msgs = []; var restore = quietTop(f);
-    try { var nv = waitNav(f, 20000); btn.click(); var navigated = await nv; await sleep(1200); } finally { restore(); }
-    return { ok: true, week: hh.text, navigated: navigated, alerts: f.msgs.slice() };
+    // 2) Mynd's timesheet page, going back week by week
+    if (!hit) {
+      prog("opening Mynd's timesheet page");
+      f = await frame("/asperm/servlet/ggs.erm.servlet.timesheet.TimeSheetS?mode=createTimesheet", "jtm-frame-ts", Math.max(8000, Math.min(30000, left() - 15000))); f.msgs = [];
+      var h = await waitFor(function () { var x = head(f); return x.iso ? x : null; }, Math.min(12000, left()));
+      if (!h) return { ok: false, error: "Mynd timesheet page: week header (Week No …) not found. Buttons seen: " + buttons(f) };
+      for (var step = 0; step < 12 && h.iso !== monday; step++) {
+        if (left() < 15000) return { ok: false, error: "Mynd was too slow going back to the week of " + monday + " (now at " + h.text + ")" };
+        if (h.iso < monday) return { ok: false, error: "Mynd shows " + h.text + ", which is before the week of " + monday };
+        prog("going back one week in Mynd (now " + h.iso + ")");
+        var cands = [].slice.call(h.doc.querySelectorAll("a,img,span,td,input,button")).filter(function (x) {
+          var oc = (x.getAttribute("onclick") || "") + " " + (x.getAttribute("href") || ""), src = x.getAttribute("src") || "", t = txt(x) || x.value || x.title || x.alt || "";
+          return /^\s*(◀|◄|<|<<|«|prev(ious)?( week)?)\s*$/i.test(t) || /prev/i.test(oc) || /prev|left|back/i.test(src);
+        });
+        // the clickable one: has its own click handler / link, or is the innermost match (not the cell around the arrow)
+        var prev = cands.filter(function (x) { return x.getAttribute("onclick") || x.tagName === "A" || x.tagName === "BUTTON" || x.tagName === "INPUT"; })[0]
+          || cands.filter(function (x) { return !cands.some(function (y) { return y !== x && x.contains(y); }); })[0];
+        if (!prev) return { ok: false, error: "Mynd timesheet page: previous-week arrow not found (" + h.text + ")" };
+        var before = h.iso; prev.click();
+        h = await waitFor(function () { var x = head(f); return x.iso && x.iso !== before ? x : null; }, Math.min(10000, left()));
+        if (!h) return { ok: false, error: "Mynd did not change the week after ◀ (still " + before + ")" };
+      }
+      if (h.iso !== monday) return { ok: false, error: "Could not open the week of " + monday + " (Mynd shows " + h.text + ")" };
+      wk = h.text;
+      hit = await waitFor(function () { return findSubmit(f); }, Math.min(8000, left()));
+    }
+    if (readOnly) return { ok: true, week: wk, canSubmit: !!hit };
+    if (!hit) return { ok: false, error: "Mynd shows no Submit button for " + (wk || monday) + " (already submitted, or not every day is filled?). Buttons seen: " + buttons(f) };
+    // 3) press Submit and answer Mynd's own confirmation, if it shows one
+    prog("pressing Submit for " + (wk || monday));
+    f.msgs = []; var restore = quietTop(f), navigated = false, yes = 0;
+    var nav = waitNav(f, Math.max(5000, left() - 3000)); nav.then(function (x) { navigated = navigated || x; });
+    try {
+      hit.btn.click();
+      var t1 = Date.now();
+      while (Date.now() - t1 < 25000 && left() > 2000 && !navigated) {
+        await sleep(700);
+        var dlgBtn = null;
+        hookAll(f).forEach(function (d) {
+          if (dlgBtn) return;
+          [].slice.call(d.querySelectorAll(".ui-dialog, .modal, [role=dialog], .popup, .dialog, #dialog, .swal2-popup, .bootbox")).filter(visible).forEach(function (box) {
+            if (dlgBtn) return;
+            [].slice.call(box.querySelectorAll("input[type=checkbox]")).forEach(function (c) { if (!c.checked) { c.checked = true; fire(c); } });
+            dlgBtn = [].slice.call(box.querySelectorAll("button,input[type=button],input[type=submit],a")).filter(function (b) { return visible(b) && /^\s*(yes|ok|confirm|submit|proceed)\s*$/i.test(b.value || txt(b)); })[0] || null;
+          });
+        });
+        if (dlgBtn && yes < 2) { yes++; prog("confirming Mynd's question"); dlgBtn.click(); continue; }
+        if (f.msgs.length && Date.now() - t1 > 3000) break;              // Mynd answered with a message
+        if (!dlgBtn && Date.now() - t1 > 12000) break;                   // submitted in the background (no page change)
+      }
+      await sleep(1200);
+    } finally { restore(); }
+    return { ok: true, week: wk, navigated: navigated, confirmed: yes, alerts: f.msgs.slice() };
   }
   /** Who is logged in, from this page (best effort; the app has other ways too). */
   function pageInfo() {
@@ -284,10 +362,15 @@
     if (first) { st.acked = false; say("Connecting to " + host + "…"); setTimeout(function () { if (!st.acked) showOpenButton(); }, 3500); }
     if (t && !t.closed) { try { t.postMessage({ jtm: "ready" }, APP_ORIGIN); } catch (e) { /* other origin */ } }
   }
-  if (window.__JTM_LOADED && window.__JTM_ANNOUNCE) { window.__JTM_ANNOUNCE(true); return; }
-  window.__JTM_LOADED = true;
+  if (window.__JTM_LOADED && window.__JTM_ANNOUNCE && window.__JTM_VERSION === VERSION) { window.__JTM_ANNOUNCE(true); return; }
+  if (window.__JTM_LOADED && !window.__JTM_HANDLER) {          // an agent from before v5 runs here and cannot be switched off
+    say("An older JiraTime agent is running in this tab. Press F5 to reload this Mynd page, then click the bookmark again.", true);
+    return;
+  }
+  if (window.__JTM_HANDLER) { window.removeEventListener("message", window.__JTM_HANDLER); clearInterval(st.timer); }   // newer version replaces the old one
+  window.__JTM_LOADED = true; window.__JTM_VERSION = VERSION;
   st.timer = setInterval(function () { announce(false); }, 5000);
-  window.addEventListener("message", function (e) {
+  window.addEventListener("message", window.__JTM_HANDLER = function (e) {
     if (e.origin !== APP_ORIGIN || !e.data || !e.source) return;
     if (e.data.jtm === "ack" || e.data.jtm === "req") {
       if (!st.acked) { st.acked = true; say("JiraTime connected ✓ (" + host + ")"); var ob = document.getElementById("jtm-open"); if (ob) ob.remove(); }
