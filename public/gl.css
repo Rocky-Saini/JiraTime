@@ -366,3 +366,21 @@ button.danger-s{background:var(--bad);border:0;color:#fff;font-weight:600}
 .pal-btn{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;font-size:12px;color:var(--mut);background:var(--card)}.pal-btn:hover{color:var(--tx)}
 .glk-git{display:flex;gap:6px;align-items:center;flex-wrap:wrap;align-self:flex-end}
 .glk-av.cursor{background:linear-gradient(135deg,#111827,#374151);color:#fff}
+/* ---------- Mynd ---------- */
+.nav.mynav.active{background:linear-gradient(135deg,rgba(22,163,74,.18),rgba(22,163,74,.06));color:var(--tx);box-shadow:inset 0 0 0 1px rgba(22,163,74,.4)}
+.my-head{margin-bottom:12px;background:linear-gradient(135deg,rgba(22,163,74,.10),rgba(99,102,241,.05) 60%,transparent),var(--card);border-color:rgba(22,163,74,.25)}
+.my-stats{grid-template-columns:repeat(5,minmax(0,1fr))}@media(max-width:1000px){.my-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.my-stats .stat.bad b{color:var(--bad)}
+.my-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);gap:12px;margin-bottom:12px;align-items:start}@media(max-width:1100px){.my-grid{grid-template-columns:1fr}}
+.my-mt{min-width:140px;text-align:center}
+.my-day{min-height:68px}.my-day .my-b{font-size:11px;font-weight:700;align-self:flex-end;margin-top:-18px}
+.day.my-p{background:var(--okbg)}.day.my-a{background:var(--badbg)}.day.my-r{background:var(--warnbg)}.day.my-off{background:var(--cell);opacity:.75}
+.day.my-day.selected{background:var(--sel);color:#fff;opacity:1}.day.my-day.selected .h{color:#dbeafe}
+.lg.my-p{background:var(--ok)}.lg.my-a{background:var(--bad)}.lg.my-r{background:var(--warn)}.lg.my-off{background:var(--cell);border:1px solid var(--bd)}
+.my-fields{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;margin:6px 0 4px 24px;transition:opacity .15s}.my-fields.dim{opacity:.4;pointer-events:none}
+.my-fields label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mut)}.my-fields .wide{grid-column:1/-1}
+.my-fields select,.my-fields input{width:100%;color:var(--tx)}.my-fields select[size]{height:auto;min-height:110px}
+.my-plan tr.done td{background:rgba(22,163,74,.06)}.my-plan tr.failed td{background:rgba(239,68,68,.07)}.my-plan tr.nothing td{opacity:.65}
+.my-desc{width:100%;min-width:260px;margin-top:4px;background:var(--bg2);border:1px solid var(--bd);border-radius:8px;color:var(--tx);font:12px/1.4 inherit;padding:5px 7px;resize:vertical}
+.my-hero{text-align:center;padding:30px}
+.my-fields select[size]{background:var(--bg2);color:var(--tx);border-radius:9px;padding:4px}.my-fields select[size] option{padding:3px 6px;border-radius:5px}.my-fields select[size] option:checked{background:var(--acc);color:#fff}

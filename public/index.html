@@ -23,7 +23,7 @@
     <button class="nav" data-view="settings">⚙️ Settings</button>
     <button class="nav" data-view="help">📖 How to use</button>
   </nav>
-  <div class="side-foot"><button class="nav nwnav glnav" data-view="gitlab">🦊 GitLab Workspace</button><button class="nav nwnav" data-view="nw">🏢 NewersWorld Timesheet</button><button id="themeBtn" class="ghost">🌗 Theme</button></div>
+  <div class="side-foot"><button class="nav nwnav glnav" data-view="gitlab">🦊 GitLab Workspace</button><button class="nav nwnav mynav" data-view="mynd">🟢 Mynd Timesheet</button><button class="nav nwnav" data-view="nw">🏢 NewersWorld Timesheet</button><button id="themeBtn" class="ghost">🌗 Theme</button></div>
 </aside>
 <div id="navShade" class="nav-shade"></div>
 
@@ -134,6 +134,27 @@
   </section>
 
   <!-- NEWERSWORLD -->
+  <section id="view-mynd" class="view">
+    <div class="card my-head">
+      <div class="row-actions" style="margin:0">
+        <h3 style="margin:0">🟢 Mynd timesheet &amp; attendance ⇄ Jira</h3>
+        <span id="myPill" class="pill warn">Mynd not connected</span>
+        <div class="grow"></div>
+        <button id="myOpen" class="small">↗ Open Mynd</button>
+      </div>
+      <p class="muted tiny" style="margin:6px 0 0">Fills your Mynd (myemploywise) timesheet from your Jira worklogs and requests past attendance for absent days — for many days at once. Your Mynd login in this browser is used; nothing is sent to Mynd before you press <b>Apply</b>.</p>
+      <div id="mySetup" class="warnbox">
+        <b>Connect (once per session, 10 seconds):</b>
+        <ol style="margin:6px 0 0;padding-left:20px">
+          <li>Click <b>↗ Open Mynd</b> above and log in there if asked (works where Mynd works — e.g. inside your VDI).</li>
+          <li>First time only: drag <a id="myBm" class="bm" href="#" draggable="true" title="Drag me to the bookmarks bar (Ctrl+Shift+B)">⭐ JiraTime Mynd Agent</a> to your bookmarks bar.</li>
+          <li>In the Mynd tab click the bookmark <b>JiraTime Mynd Agent</b>. This page connects by itself.</li>
+        </ol>
+        <p class="muted tiny" style="margin:6px 0 0">Bookmarks blocked? <button id="myCopy" class="small">Copy script</button> and paste it in the Mynd tab's DevTools console. The bookmark only works for <b>this</b> JiraTime address.</p>
+      </div>
+    </div>
+    <div id="myMain"></div>
+  </section>
   <section id="view-nw" class="view">
     <div class="card">
       <div class="row-actions">
@@ -317,6 +338,7 @@
           <button class="small" data-sec="h-faq">13 · Problems &amp; answers</button>
           <button class="small" data-sec="h-gl">14 · GitLab workspace</button>
           <button class="small" data-sec="h-ct">15 · Time from commits</button>
+          <button class="small" data-sec="h-my">16 · Mynd timesheet</button>
         </div>
       </div>
 
@@ -462,6 +484,21 @@
         </ul>
       </div>
 
+      <div class="card" id="h-my">
+        <h3>16 · Mynd timesheet &amp; attendance</h3>
+        <p>Fills the Mynd (myemploywise.com) weekly timesheet from Jira and sends past-attendance requests, for many days at once. It works wherever Mynd opens for you (e.g. in the VDI browser), because it uses the Mynd tab you are logged into.</p>
+        <ol>
+          <li><b>Connect:</b> open <b>🟢 Mynd Timesheet</b> → <b>↗ Open Mynd</b> → in the Mynd tab click the bookmark <b>⭐ JiraTime Mynd Agent</b> (drag it to the bookmarks bar once). The pill turns green with your name.</li>
+          <li><b>See everything:</b> the calendar shows each day's Mynd status (P present, A absent, ⏳ request pending, 🏖 leave, 🎉 holiday, off), the timesheet hours (🗒) and your Jira hours (🔷). Below: your recent timesheets with status, and your requests with approver and status.</li>
+          <li><b>Pick days:</b> click days, or use <b>Select absent days</b> / <b>Select days to fill</b> (Jira time but no Mynd entry).</li>
+          <li><b>Timesheet:</b> choose Activity, Account, Project (searchable), Activity group and Sub group once — JiraTime remembers them. Hours = Jira hours of that day, a fixed number, or the shift hours. The description is built from your Jira worklogs (issue key, summary, your comments) and can be edited per day in the preview.</li>
+          <li><b>Attendance:</b> for absent working days in the past, a past-attendance request with your in/out time is sent (it goes to your manager for approval).</li>
+          <li><b>Preview → Apply:</b> the preview shows exactly what happens per day. Days that already have a timesheet entry, a pending request, leave, a holiday or a weekly off are skipped (weekly off / holiday can be included with the tick box).</li>
+          <li><b>Submit:</b> when the week is complete, use <b>Open in Mynd</b> next to the week and press <i>Submit</i> there.</li>
+        </ol>
+        <p class="muted tiny">The agent only makes the timesheet / attendance calls JiraTime needs, with your own Mynd session. No password or cookie is stored or sent anywhere.</p>
+        <button class="small" data-go="mynd">Open Mynd timesheet</button>
+      </div>
       <div class="card" id="h-ct">
         <h3>15 · Time from commits (⏱ Commit time)</h3>
         <p>Write how long you worked in the commit message and push as usual — from the terminal, your IDE or JiraTime. JiraTime logs that time on the Jira issue, on the date and time of the commit.</p>
@@ -603,5 +640,6 @@
 <script src="gl-ops.js"></script>
 <script src="gl-kiro.js"></script>
 <script src="committime.js"></script>
+<script src="mynd.js"></script>
 </body>
 </html>
