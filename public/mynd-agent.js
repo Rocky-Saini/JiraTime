@@ -6,10 +6,10 @@
 (function () {
   "use strict";
   var APP_ORIGIN = "__APP_ORIGIN__";
-  var VERSION = 3;
+  var VERSION = 4;
   var host = APP_ORIGIN.replace(/^https?:\/\//, "");
   var st = window.__JTM_STATE = window.__JTM_STATE || { acked: false, timer: null };
-  var toApp = function () { return window.opener || (window.parent !== window ? window.parent : null); };
+  var toApp = function () { var o = null; try { o = window.opener && !window.opener.closed ? window.opener : null; } catch (e) { /* */ } return o || (window.parent !== window ? window.parent : null) || (st.app && !st.app.closed ? st.app : null); };
   var BASE = "/asperm/servlet/ggs.erm.servlet.";
   // servlet -> modes it may be called with (anything else is refused)
   var ALLOW = {
@@ -69,8 +69,8 @@
     if (msg.type === "MY_GOTO") {
       var g = String(msg.path || "");
       if (!PAGES.some(function (re) { return re.test(g); })) return { ok: false, error: "Not allowed" };
-      setTimeout(function () { location.href = g; }, 50);
-      return { ok: true };
+      var w = window.open(g, "jtm-mynd-view");          // a separate tab: this tab (and the agent in it) stays as it is
+      return { ok: !!w, error: w ? "" : "The browser blocked the new tab — allow pop-ups for Mynd" };
     }
     return { ok: false, error: "Unknown operation" };
   }
@@ -80,6 +80,7 @@
     return new Promise(function (resolve, reject) {
       var old = document.getElementById("jtm-frame"); if (old) old.remove();
       var f = document.createElement("iframe"); f.id = "jtm-frame";
+      f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups");     // no allow-top-navigation: the form can never reload this tab
       f.style.cssText = "position:fixed;left:-3000px;top:0;width:1200px;height:900px;border:0;visibility:hidden";
       var t = setTimeout(function () { reject(new Error("Mynd page did not load in 40 s")); }, 40000);
       f.onload = function () {
@@ -205,6 +206,13 @@
     }
     return "";
   }
+  /** While a form runs, alerts / confirms of this tab (called by the framed page via parent.alert) must not block the agent. */
+  function quietTop(f) {
+    var a = window.alert, c = window.confirm;
+    window.alert = function (m) { (f.msgs = f.msgs || []).push(String(m)); };
+    window.confirm = function (m) { (f.msgs = f.msgs || []).push(String(m)); return true; };
+    return function () { window.alert = a; window.confirm = c; };
+  }
   async function pastForm(d, readOnly) {
     var f = await frame("/asperm/servlet/ggs.erm.beans.web.ODRequest?mode=past");
     var found = await findForm(12000), doc = found.doc;
@@ -225,8 +233,9 @@
     await sleep(600);
     var btn = submitBtn(doc); if (!btn) return { ok: false, error: "Submit button not found. " + describe([doc]) };
     f.msgs = []; try { var w = doc.defaultView; if (w && w !== f.contentWindow) { w.alert = function (m) { f.msgs.push(String(m)); }; w.confirm = function (m) { f.msgs.push(String(m)); return true; }; } } catch (e) { /* */ }
-    var nav = waitNav(f, 20000); btn.click();
-    var navigated = await nav; await sleep(800);
+    var restore = quietTop(f);
+    try { var nav = waitNav(f, 20000); btn.click(); var navigated = await nav; await sleep(800); }
+    finally { restore(); }
     return { ok: true, navigated: navigated, alerts: f.msgs.slice() };
   }
   async function submitWeek(monday, readOnly) {
@@ -249,7 +258,8 @@
     var btn = submitBtn(f.contentDocument);
     if (readOnly) return { ok: true, week: hh.text, canSubmit: !!btn };
     if (!btn) return { ok: false, error: "Mynd shows no Submit button for this week (already submitted?)" };
-    f.msgs = []; var nv = waitNav(f, 20000); btn.click(); var navigated = await nv; await sleep(1200);
+    f.msgs = []; var restore = quietTop(f);
+    try { var nv = waitNav(f, 20000); btn.click(); var navigated = await nv; await sleep(1200); } finally { restore(); }
     return { ok: true, week: hh.text, navigated: navigated, alerts: f.msgs.slice() };
   }
   /** Who is logged in, from this page (best effort; the app has other ways too). */
@@ -265,7 +275,7 @@
     var d = document.createElement("div"); d.id = "jtm-open";
     d.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#111827;color:#fff;padding:12px 14px;border-radius:12px;font:13px system-ui;box-shadow:0 8px 24px rgba(0,0,0,.4);max-width:340px";
     d.innerHTML = '<div style="margin-bottom:8px">This Mynd tab is not linked to JiraTime yet.</div><button style="background:#16a34a;color:#fff;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;font-weight:600">↗ Open JiraTime (linked)</button> <span style="cursor:pointer;opacity:.7;margin-left:8px">✕</span>';
-    d.querySelector("button").onclick = function () { window.open(APP_ORIGIN + "/#mynd", "_blank"); d.remove(); };
+    d.querySelector("button").onclick = function () { st.app = window.open(APP_ORIGIN + "/#mynd", "_blank"); d.remove(); };
     d.querySelector("span").onclick = function () { d.remove(); };
     document.body.appendChild(d);
   }

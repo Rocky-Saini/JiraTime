@@ -46,22 +46,27 @@ function uiDialog({ title = "", message = "", input = null, value = "", placehol
     setTimeout(() => (inp ? (inp.focus(), inp.select()) : okB.focus()), 20);
   });
 }
-/** Tells the user when a newer JiraTime was published while this page was open (checks every 10 minutes). */
+/** Tells the user when a newer JiraTime was published while this page was open.
+    Compares the real file contents (Netlify's ETag differs between servers), checks every 30 minutes, and "Later" waits for the next change. */
 (function versionWatch() {
   if (["localhost", "127.0.0.1"].includes(location.hostname)) return;
-  let first = "";
-  const tag = () => fetch("/app.js", { method: "HEAD", cache: "no-store" }).then((r) => r.headers.get("etag") || r.headers.get("last-modified") || "").catch(() => "");
+  const FILES = ["/app.js", "/mynd.js", "/gitlab.js"];
+  const hash = (t) => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + t.length; };
+  const sig = async () => { try { return (await Promise.all(FILES.map((f) => fetch(f, { cache: "no-store" }).then((r) => (r.ok ? r.text() : ""))))).map(hash).join("."); } catch { return ""; } };
+  let first = "", skip = "", last = 0;
   const check = async () => {
-    const t = await tag(); if (!t) return;
-    if (!first) { first = t; return; }
-    if (t !== first && !document.getElementById("newVer")) {
-      const b = document.createElement("div"); b.id = "newVer"; b.className = "new-ver";
-      b.innerHTML = '✨ A new version of JiraTime is available. <button class="small primary-s">Reload now</button>';
-      b.querySelector("button").onclick = () => location.reload();
-      document.body.appendChild(b);
-    }
+    if (Date.now() - last < 25 * 60e3 && first) return; last = Date.now();
+    const v = await sig(); if (!v) return;
+    if (!first) { first = v; return; }
+    if (v === first || v === skip || document.getElementById("newVer")) return;
+    const b = document.createElement("div"); b.id = "newVer"; b.className = "new-ver";
+    b.innerHTML = '✨ A new version of JiraTime is available. <button class="small primary-s">Reload now</button><button class="small ghost">Later</button>';
+    const [now, later] = b.querySelectorAll("button");
+    now.onclick = () => location.reload();
+    later.onclick = () => { skip = v; b.remove(); };
+    document.body.appendChild(b);
   };
-  check(); setInterval(check, 10 * 60e3);
+  setTimeout(check, 5000); setInterval(check, 30 * 60e3);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
 })();
 const uiConfirm = (message, opts = {}) => uiDialog({ title: opts.title || "Please confirm", message, ok: opts.ok || "Yes, continue", danger: opts.danger ?? /delete|discard|drop|remove|reset|abort|close|revoke|clear|overwrite|replace|lost/i.test(message), cancel: opts.cancel ?? "Cancel" });

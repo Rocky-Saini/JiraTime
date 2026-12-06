@@ -26,11 +26,11 @@ function myOriginOk(o) {
 window.addEventListener("message", (e) => {
   if (!e.data || e.data.jtm !== "ready") return;
   if (!myOriginOk(e.origin)) return;
-  const first = !MYA.ready;
-  MYA.origin = e.origin; MYA.win = e.source; MYA.ready = true;
+  const first = !MYA.ready, wasSeen = !!MY.uid;
+  MYA.origin = e.origin; MYA.win = e.source; MYA.ready = true; MYA.lost = 0;
   e.source.postMessage({ jtm: "ack" }, e.origin);
   myPill();
-  if (first) { toast("Mynd connected ✓"); myAfterConnect(); }
+  if (first) { toast(wasSeen ? "Mynd reconnected ✓" : "Mynd connected ✓"); myAfterConnect(); }
 });
 function myCall(msg, timeoutMs = 45000) {
   return new Promise((resolve, reject) => {
@@ -175,11 +175,11 @@ function myJiraDay(iso) {
 }
 
 // ================= page =================
-const MY_AGENT_VERSION = 3;
+const MY_AGENT_VERSION = 4;
 function myPill() {
   const p = $("#myPill"); if (!p) return;
   p.className = "pill " + (MYA.ready ? "ok" : "warn");
-  p.textContent = MYA.ready ? `● Mynd connected${MY.name ? " · " + MY.name : ""}` : "Mynd not connected";
+  p.textContent = MYA.ready ? `● Mynd connected${MY.name ? " · " + MY.name : ""}` : MYA.lost ? "⟳ Mynd tab not answering — click the bookmark in it again" : "Mynd not connected";
   $("#mySetup")?.classList.toggle("hidden", MYA.ready && !MY.oldAgent);
 }
 async function myAfterConnect() {
@@ -362,7 +362,14 @@ const myHist = {
 async function mySendAtt(iso, uidv) {
   const P = MY.prefs, [ih, im] = P.inT.split(":").map(Number), [oh, om] = P.outT.split(":").map(Number);
   if (MY.oldAgent) throw new Error("update the JiraTime Mynd Agent bookmark first");
-  let res = await myCall({ type: "MY_PASTFORM", data: { date: mySlash(iso), inH: ih % 12 || 12, inM: im, inAP: ih >= 12 ? "pm" : "am", outH: oh % 12 || 12, outM: om, outAP: oh >= 12 ? "pm" : "am", reason: P.reason, remarks: P.remarks || "" } }, 90000);
+  let res;
+  try { res = await myCall({ type: "MY_PASTFORM", data: { date: mySlash(iso), inH: ih % 12 || 12, inM: im, inAP: ih >= 12 ? "pm" : "am", outH: oh % 12 || 12, outM: om, outAP: oh >= 12 ? "pm" : "am", reason: P.reason, remarks: P.remarks || "" } }, 75000); }
+  catch (e) { res = { ok: false, error: e.message, noAnswer: true }; }
+  if (res?.noAnswer) {                     // the form may have gone through although the tab stopped answering: look in Mynd
+    for (let k = 0; k < 15 && !MYA.ready; k++) await sleep(2000);
+    if (MYA.ready) { await myLoadRequests().catch(() => {}); const q0 = MY.requests?.find((x) => /OD_PA|Past/i.test(x.type) && x.from === iso && !/reject|cancel/i.test(x.status)); if (q0) res = { ok: true, alerts: [] }; }
+    if (!res.ok) throw new Error("the Mynd tab stopped answering. Click the bookmark in the Mynd tab again, then use ⟳ Check status in History before retrying");
+  }
   let direct = false;
   if (!res?.ok) {
     if (!P.attDirect) throw new Error((res?.error || "Mynd form failed") + " — tick “send directly if the form cannot be filled” to send without the reason");
@@ -501,7 +508,7 @@ function myPlanDraw() {
       <td class="tiny my-jw">${r.jd.items.length ? r.jd.items.slice(0, 3).map((x) => `<div><b>${esc(x.key)}</b> ${esc(secsToDur(x.secs))} <span class="muted">${esc(x.summary.slice(0, 50))}</span></div>`).join("") : '<span class="muted">no Jira worklog</span>'}</td>
       <td class="tiny">${!r.todo ? `<span class="muted">skip — ${esc(r.skip)}</span>` : r.kind === "att" ? `${esc(r.todo.text)}<small>${esc(r.todo.reason)}</small>`
         : `<b>${esc(myHM(r.todo.secs))}h</b>${sent ? `<small>${esc(r.todo.desc)}</small>` : `<textarea class="my-desc" data-myk="${k}" rows="2">${esc(r.todo.desc)}</textarea>`}`}</td>
-      <td class="tiny">${r.proof ? `<span class="st-success">✓ ${r.proof}</span>` : r.error ? `<span class="st-failed">✕ ${esc(r.error)}</span>` : r.running ? '<span class="spin"></span> sending…' : r.todo ? (r.on === false ? '<span class="muted">left out</span>' : '<span class="muted">not sent yet</span>') : ""}</td></tr>`;
+      <td class="tiny">${r.proof ? `<span class="st-success">✓ ${r.proof}</span>` : r.error ? `<span class="st-failed">✕ ${esc(r.error)}</span>` : r.running ? `<span class="spin"></span> sending… ${r.t0 ? Math.round((Date.now() - r.t0) / 1000) + "s" : ""}` : r.todo ? (r.on === false ? '<span class="muted">left out</span>' : '<span class="muted">not sent yet</span>') : ""}</td></tr>`;
   const weeksHtml = pl.weeks?.length ? `<h4>📤 Final submission</h4><p class="muted tiny" style="margin:0 0 6px">Submitted weeks go to your manager and cannot be changed in Mynd any more.</p>
     <table class="gl-tbl my-pt">${pl.weeks.map((w, k) => `<tr class="${w.proof ? "done" : w.error ? "failed" : ""}"><td>${!w.proof && !w.missing.length && step !== "done" ? `<input type="checkbox" data-mywk="${k}" ${w.on ? "checked" : ""}>` : ""}</td>
       <td><b>Week ${w.week}</b><small class="muted">${esc(prettyDate(w.monday))} – ${esc(prettyDate(ymdOf(addDays(myD(w.monday), 6))))}</small></td><td class="tiny">${esc(w.status)}</td>
@@ -534,10 +541,11 @@ async function myApply() {
   MY.busy = true; pl.step = "running"; myPlanDraw();
   const uidv = await myWho().catch((e) => { toast(e.message); return ""; });
   if (uidv) for (const r of todo) {
-    r.running = true; myPlanDraw();
+    r.running = true; r.t0 = Date.now(); myPlanDraw();
+    const tick = setInterval(() => { if (r.running) myPlanDraw(); }, 1000);
     try { r.proof = r.kind === "att" ? await mySendAtt(r.iso, uidv) : await mySendTs(r.iso, r.todo.secs, r.todo.desc, uidv); }
     catch (e) { r.error = e.message; }
-    r.running = false; myPlanDraw();
+    clearInterval(tick); r.running = false; myPlanDraw();
   }
   MY.busy = false; MY.wk = {}; MY.cal = {};
   for (const r of todo) if (r.proof) (r.kind === "att" ? MY.selAtt : MY.selTs).delete(r.iso);
@@ -642,6 +650,13 @@ async function myHistChange(act, id) {
     if (MYA.ready && MYA.win && !MYA.win.closed) { MYA.win.focus(); toast("Already connected — switched to the Mynd tab"); return; }
     MYA.win = window.open(myBase() + MY_HOME, "jt-mynd-" + location.host.replace(/[^a-z0-9]/gi, "-")); myWatch(MYA.win);
   };
+  // stay linked: the agent re-announces every 5 s; we also check it every 20 s and after this page is reloaded
+  if (window.opener && !window.opener.closed) myWatch(window.opener, 90);
+  setInterval(async () => {
+    if (!MYA.ready || MY.busy) return;
+    try { const r = await myCall({ type: "MY_PING" }, 6000); if (!r?.ok) throw new Error("no"); }
+    catch { MYA.ready = false; MYA.lost = Date.now(); myPill(); if (MYA.win && !MYA.win.closed) myWatch(MYA.win, 600); }
+  }, 20000);
   if (location.hash === "#mynd") { history.replaceState(null, "", location.pathname); setTimeout(() => document.querySelector('.nav[data-view="mynd"]')?.click(), 300); if (window.opener && !window.opener.closed) myWatch(window.opener, 60); }
   JT.on("view", (v) => { if (v === "mynd") myRender(); });
   fetch("/mynd-agent.js").then((r) => r.text()).then((code) => {
