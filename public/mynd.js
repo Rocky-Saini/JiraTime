@@ -175,7 +175,7 @@ function myJiraDay(iso) {
 }
 
 // ================= page =================
-const MY_AGENT_VERSION = 2;
+const MY_AGENT_VERSION = 3;
 function myPill() {
   const p = $("#myPill"); if (!p) return;
   p.className = "pill " + (MYA.ready ? "ok" : "warn");
@@ -254,7 +254,7 @@ function myRender() {
       <div class="card"><h4 style="margin:0 0 8px">My requests</h4><table class="gl-tbl">${(MY.requests || []).slice(0, 12).map((r) => `<tr><td><b>${esc(/OD_PA/.test(r.type) ? "Past attendance" : r.type)}</b><small class="muted">${esc(prettyDate(r.from))}${r.to !== r.from ? " – " + esc(prettyDate(r.to)) : ""} · applied ${esc(prettyDate(r.applied))} · #${esc(r.id)}</small></td>
         <td><span class="eff ${/approv/i.test(r.status) && !/pending/i.test(r.status) ? "good" : /reject/i.test(r.status) ? "low" : "noest"}">${esc(r.status)}</span></td><td class="muted tiny">${esc(r.approver || "")}</td></tr>`).join("") || '<tr><td class="muted">No requests.</td></tr>'}</table></div></div>`;
   const P = MY.prefs, save = () => {
-    if (att) Object.assign(P, { inT: $("#myIn").value || "09:30", outT: $("#myOut").value || "18:30", reason: $("#myReason").value, remarks: $("#myRemarks").value });
+    if (att) Object.assign(P, { inT: $("#myIn").value || "09:30", outT: $("#myOut").value || "18:30", reason: $("#myReason").value, remarks: $("#myRemarks").value, attDirect: $("#myAttDirect").checked });
     else { Object.assign(P, { hours: $("#myHrs").value, fixed: +$("#myFix").value || 9, offDays: $("#myOff").checked }); $("#myFixL").classList.toggle("hidden", P.hours !== "fixed"); }
     mySave();
   };
@@ -291,6 +291,7 @@ function myAttForm() {
       <label>Out time <input id="myOut" type="time" value="${esc(P.outT)}"></label>
       <label class="wide">Reason for not marking <select id="myReason">${reasons.map((r) => `<option ${r === P.reason ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
       <label class="wide">Remarks <textarea id="myRemarks" rows="2" placeholder="e.g. Worked from office, swipe card not working">${esc(P.remarks || "")}</textarea></label>
+      <label class="check tiny wide"><input type="checkbox" id="myAttDirect" ${P.attDirect ? "checked" : ""}> If Mynd's form cannot be filled, send directly (Mynd's quick request — the reason is not attached)</label>
       <p class="muted tiny wide" style="margin:0">Tip: the preview shows your Jira work of each day as proof that you were working.</p>
     </div>
     <div class="row-actions" style="margin:12px 0 0"><button class="primary" data-myact="preview" style="width:auto;margin:0">Preview attendance</button><span class="muted tiny">Nothing is sent before you press Apply.</span></div>`;
@@ -361,15 +362,28 @@ const myHist = {
 async function mySendAtt(iso, uidv) {
   const P = MY.prefs, [ih, im] = P.inT.split(":").map(Number), [oh, om] = P.outT.split(":").map(Number);
   if (MY.oldAgent) throw new Error("update the JiraTime Mynd Agent bookmark first");
-  const res = await myCall({ type: "MY_PASTFORM", data: { date: mySlash(iso), inH: ih % 12 || 12, inM: im, inAP: ih >= 12 ? "pm" : "am", outH: oh % 12 || 12, outM: om, outAP: oh >= 12 ? "pm" : "am", reason: P.reason, remarks: P.remarks || "" } }, 90000);
-  if (!res?.ok) throw new Error(res?.error || "Mynd form failed");
+  let res = await myCall({ type: "MY_PASTFORM", data: { date: mySlash(iso), inH: ih % 12 || 12, inM: im, inAP: ih >= 12 ? "pm" : "am", outH: oh % 12 || 12, outM: om, outAP: oh >= 12 ? "pm" : "am", reason: P.reason, remarks: P.remarks || "" } }, 90000);
+  let direct = false;
+  if (!res?.ok) {
+    if (!P.attDirect) throw new Error((res?.error || "Mynd form failed") + " — tick “send directly if the form cannot be filled” to send without the reason");
+    await myAttDirect(iso, uidv); direct = true; res = { alerts: [] };
+  }
   const bad = (res.alerts || []).find((m) => !/success|submitted|saved|sent/i.test(m));
   await sleep(1200); await myLoadRequests();
   const q = MY.requests.find((x) => /OD_PA|Past/i.test(x.type) && x.from === iso && !/reject|cancel/i.test(x.status));
   if (!q) throw new Error(bad ? `Mynd said: ${bad}` : "submitted, but the request does not appear in My requests — check Mynd");
-  myHist.add({ kind: "att", date: iso, ref: q.id, status: q.status, detail: `${myAmPm(P.inT)} – ${myAmPm(P.outT)} · ${P.reason}${P.remarks ? " · " + P.remarks : ""}` });
-  void uidv;
-  return `request #${esc(q.id)} · ${esc(q.status)}${q.approver ? " · " + esc(q.approver) : ""}`;
+  myHist.add({ kind: "att", date: iso, ref: q.id, status: q.status, detail: `${myAmPm(P.inT)} – ${myAmPm(P.outT)} · ${direct ? "sent directly, no reason" : P.reason}${P.remarks && !direct ? " · " + P.remarks : ""}` });
+  return `request #${esc(q.id)} · ${esc(q.status)}${q.approver ? " · " + esc(q.approver) : ""}${direct ? " · <i>sent directly, reason not attached</i>" : ""}`;
+}
+/** Mynd's own XHR calls (as captured): check the times, then insert the request. No reason field. */
+async function myAttDirect(iso, uidv) {
+  const P = MY.prefs;
+  let salt = MY.salt;
+  if (!salt) { const pg = await myCall({ type: "MY_PAGE", path: "/asperm/servlet/ggs.erm.beans.web.ODRequest?mode=past" }); salt = (String(pg?.text || "").match(/csrfPreventionSalt["'\s]*(?:value)?\s*[=:]\s*["']?([A-Za-z0-9_-]{8,})/) || [])[1] || ""; MY.salt = salt; }
+  if (!salt) throw new Error("Mynd's security code (csrfPreventionSalt) was not found on the past-attendance page");
+  const chk = myXml(await myPost("setup1.pastAttendenceN", { mode: "chekValidInOutDateTime", startdate: mySlash(iso), indate: mySlash(iso), outdate: mySlash(iso), hhmm_in: myAmPm(P.inT), hhmm_out: myAmPm(P.outT), applied_by: uidv }));
+  if (xv(chk.documentElement, "date_validity") === "0") throw new Error("Mynd says the in/out time is not valid for this day");
+  await myPost("setup1.pastAttendenceN", { csrfPreventionSalt: salt, mode: "pastinsert", startdate: mySlash(iso), indatetime: `${iso} ${P.inT}:00`, outdatetime: P.outT, todate: mySlash(iso), exclude_weekly_off_holiday: "N", exclude_leave_days: "N", applied_by: uidv });
 }
 async function mySendTs(iso, secs, desc, uidv) {
   const P = MY.prefs, act = MY.meta.acts?.find((a) => a.id === P.act); if (!act || !P.proj) throw new Error("choose activity and project first");

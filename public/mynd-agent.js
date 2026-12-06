@@ -6,7 +6,7 @@
 (function () {
   "use strict";
   var APP_ORIGIN = "__APP_ORIGIN__";
-  var VERSION = 2;
+  var VERSION = 3;
   var host = APP_ORIGIN.replace(/^https?:\/\//, "");
   var st = window.__JTM_STATE = window.__JTM_STATE || { acked: false, timer: null };
   var toApp = function () { return window.opener || (window.parent !== window ? window.parent : null); };
@@ -140,29 +140,94 @@
     return "";
   }
   function submitBtn(doc) {
-    return [].slice.call(doc.querySelectorAll("input[type=button],input[type=submit],button,a")).filter(function (b) { return /^\s*submit\s*$/i.test(b.value || txt(b)); })[0];
+    var all = [].slice.call(doc.querySelectorAll("input[type=button],input[type=submit],input[type=image],button,a,img,span[onclick],td[onclick],div[onclick]"));
+    return all.filter(function (b) { return /^\s*submit\s*$/i.test(b.value || b.alt || b.title || txt(b)); })[0];
+  }
+  // ---------- finding fields by their visible label (works for table, div or label layouts) ----------
+  var LABELS = { date: /^for\s*date/i, inT: /^in\s*date/i, outT: /^out\s*date/i, reason: /^reason/i, remarks: /^remark/i, planned: /^planned\s*status/i };
+  function docsOf(doc) {          // the page and any same-site frames inside it
+    var out = [doc];
+    [].slice.call(doc.querySelectorAll("iframe,frame")).forEach(function (fr) { try { if (fr.contentDocument && fr.contentDocument.body) out = out.concat(docsOf(fr.contentDocument)); } catch (e) { /* other site */ } });
+    return out;
+  }
+  function ownText(el) { var t = ""; el.childNodes.forEach(function (n) { if (n.nodeType === 3) t += n.textContent; else if (n.nodeType === 1 && /^(B|STRONG|FONT|SPAN|LABEL|NOBR|SMALL|I)$/.test(n.tagName)) t += n.textContent; }); return t.replace(/\s+/g, " ").trim(); }
+  function findLabel(doc, re) {
+    var els = [].slice.call(doc.querySelectorAll("td,th,label,span,div,b,strong,font,p,li,dt"));
+    var hits = els.filter(function (el) { var t = ownText(el); return t && t.length < 50 && re.test(t); });
+    return hits.length ? hits[hits.length - 1] : null;          // innermost / last
+  }
+  function controls(doc) {
+    return [].slice.call(doc.querySelectorAll("input,select,textarea")).filter(function (c) { return !/^(hidden|button|submit|reset|image|file)$/i.test(c.type || ""); });
+  }
+  /** Controls after the label and before the next known label. */
+  function segment(doc, key) {
+    var lab = findLabel(doc, LABELS[key]); if (!lab) return null;
+    var others = Object.keys(LABELS).filter(function (k) { return k !== key; }).map(function (k) { return findLabel(doc, LABELS[k]); }).filter(function (x) { return x && (lab.compareDocumentPosition(x) & 4); });
+    var stop = others.sort(function (x, y) { return x.compareDocumentPosition(y) & 4 ? -1 : 1; })[0];
+    var list = controls(doc).filter(function (c) { return (lab.compareDocumentPosition(c) & 4) && (!stop || (c.compareDocumentPosition(stop) & 4)); });
+    return { label: lab, list: list };
+  }
+  function findForm(timeoutMs) {
+    return new Promise(function (resolve) {
+      var t0 = Date.now();
+      (function look() {
+        var f = document.getElementById("jtm-frame"), docs = [];
+        try { docs = docsOf(f.contentDocument); } catch (e) { /* */ }
+        var doc = docs.filter(function (d) { return findLabel(d, LABELS.date) && findLabel(d, LABELS.reason); })[0];
+        if (doc || Date.now() - t0 > timeoutMs) return resolve({ doc: doc, docs: docs });
+        setTimeout(look, 400);
+      })();
+    });
+  }
+  function describe(docs) {
+    var parts = [];
+    docs.forEach(function (d, i) {
+      var cs = controls(d).slice(0, 25).map(function (c) { return c.tagName.toLowerCase() + (c.type ? ":" + c.type : "") + (c.name ? " name=" + c.name : "") + (c.id ? " id=" + c.id : ""); });
+      var labs = Object.keys(LABELS).filter(function (k) { return findLabel(d, LABELS[k]); });
+      parts.push("frame " + i + " (" + String(d.location && d.location.pathname || "").split(".").pop() + "): labels found [" + labs.join(", ") + "], fields: " + (cs.join("; ") || "none"));
+    });
+    return parts.join(" | ").slice(0, 1500);
+  }
+  function setTime(seg, date, hh, mm, ap) {
+    if (!seg) return "row not found";
+    var inp = seg.list.filter(function (c) { return c.tagName === "INPUT" && /^(text|date|)$/i.test(c.type || ""); })[0];
+    var sels = seg.list.filter(function (c) { return c.tagName === "SELECT"; });
+    var radios = seg.list.filter(function (c) { return /radio/i.test(c.type || ""); });
+    if (inp && date) setInput(inp, date);
+    if (sels.length < 2) return "hour / minute lists not found";
+    if (!pickSelect(sels[0], hh)) return "hour " + hh + " not offered";
+    var mOpts = [].slice.call(sels[1].options).map(function (o) { return parseInt(o.value || txt(o), 10); }).filter(function (x) { return !isNaN(x); });
+    var mPick = mOpts.filter(function (x) { return x <= mm; }).pop(); if (mPick == null) mPick = mOpts[0]; pickSelect(sels[1], mPick);
+    if (radios.length) {
+      var lab = function (x) { var n = x.nextSibling, t = ""; while (n && t.length < 6 && n.tagName !== "INPUT") { t += String(n.textContent || ""); n = n.nextSibling; } return t.trim().toLowerCase(); };
+      var rad = radios.filter(function (x) { return (x.value || "").toLowerCase() === ap; })[0] || radios.filter(function (x) { return lab(x).indexOf(ap) === 0; })[0] || radios[ap === "am" ? 0 : 1];
+      if (rad) { rad.checked = true; rad.click(); fire(rad); }
+    }
+    return "";
   }
   async function pastForm(d, readOnly) {
-    var f = await frame("/asperm/servlet/ggs.erm.beans.web.ODRequest?mode=past"), doc = f.contentDocument;
-    var rr = row(doc, /reason/i), reasonSel = rr && rr.querySelector("select");
+    var f = await frame("/asperm/servlet/ggs.erm.beans.web.ODRequest?mode=past");
+    var found = await findForm(12000), doc = found.doc;
+    if (!doc) return { ok: false, error: "Mynd's past-attendance form was not found in the page. " + describe(found.docs.length ? found.docs : [f.contentDocument]) };
+    var rs = segment(doc, "reason"), reasonSel = rs && rs.list.filter(function (c) { return c.tagName === "SELECT"; })[0];
     var reasons = reasonSel ? [].slice.call(reasonSel.options).map(function (o) { return txt(o); }).filter(Boolean) : [];
-    if (readOnly) return { ok: true, reasons: reasons, approver: txt([].slice.call(doc.querySelectorAll("b,td,span")).filter(function (x) { return /^Approval By/i.test(txt(x)); })[0]).slice(0, 160) };
-    var err = "";
-    if (!setInput(row(doc, /^for date/i) && row(doc, /^for date/i).querySelector("input"), d.date)) return { ok: false, error: "Mynd form: “For date” field not found" };
-    await sleep(1500);                                 // the page reads the planned shift for the date
-    err = setDateTime(row(doc, /^in date/i), d.date, d.inH, d.inM, d.inAP); if (err) return { ok: false, error: "Mynd form, in time: " + err };
-    err = setDateTime(row(doc, /^out date/i), d.outDate || d.date, d.outH, d.outM, d.outAP); if (err) return { ok: false, error: "Mynd form, out time: " + err };
-    if (!reasonSel || !pickSelect(reasonSel, d.reason)) return { ok: false, error: "Mynd form: reason “" + d.reason + "” not found (offered: " + reasons.join(", ") + ")" };
-    var rm = row(doc, /remark/i), rmEl = rm && (rm.querySelector("textarea") || rm.querySelector("input[type=text],input:not([type])"));
+    var apEl = [].slice.call(doc.querySelectorAll("b,td,span,div")).filter(function (x) { return /^Approval By/i.test(ownText(x) || txt(x)) && txt(x).length < 200; })[0];
+    if (readOnly) return { ok: true, reasons: reasons, approver: txt(apEl).slice(0, 160) };
+    var ds = segment(doc, "date"), dateInp = ds && ds.list.filter(function (c) { return c.tagName === "INPUT"; })[0];
+    if (!dateInp) return { ok: false, error: "“For date” field not found. " + describe([doc]) };
+    setInput(dateInp, d.date);
+    await sleep(1800);                                 // Mynd reads the planned shift for the date
+    var err = setTime(segment(doc, "inT"), d.date, d.inH, d.inM, d.inAP); if (err) return { ok: false, error: "In time: " + err + ". " + describe([doc]) };
+    err = setTime(segment(doc, "outT"), d.outDate || d.date, d.outH, d.outM, d.outAP); if (err) return { ok: false, error: "Out time: " + err + ". " + describe([doc]) };
+    if (!reasonSel || !pickSelect(reasonSel, d.reason)) return { ok: false, error: "Reason “" + d.reason + "” not found (Mynd offers: " + (reasons.join(", ") || "none") + ")" };
+    var rm = segment(doc, "remarks"), rmEl = rm && rm.list.filter(function (c) { return /TEXTAREA|INPUT/.test(c.tagName); })[0];
     if (rmEl) setInput(rmEl, d.remarks || "");
     await sleep(600);
-    var planned = txt(row(doc, /planned status/i) && row(doc, /planned status/i).nextElementSibling) || "";
-    var btn = submitBtn(doc); if (!btn) return { ok: false, error: "Mynd form: Submit button not found" };
-    f.msgs = [];
+    var btn = submitBtn(doc); if (!btn) return { ok: false, error: "Submit button not found. " + describe([doc]) };
+    f.msgs = []; try { var w = doc.defaultView; if (w && w !== f.contentWindow) { w.alert = function (m) { f.msgs.push(String(m)); }; w.confirm = function (m) { f.msgs.push(String(m)); return true; }; } } catch (e) { /* */ }
     var nav = waitNav(f, 20000); btn.click();
     var navigated = await nav; await sleep(800);
-    var after = ""; try { after = txt(f.contentDocument.body).slice(0, 400); } catch (e) { /* */ }
-    return { ok: true, navigated: navigated, alerts: f.msgs.slice(), planned: planned, after: after };
+    return { ok: true, navigated: navigated, alerts: f.msgs.slice() };
   }
   async function submitWeek(monday, readOnly) {
     var f = await frame("/asperm/servlet/ggs.erm.servlet.timesheet.TimeSheetS?mode=createTimesheet"), doc = f.contentDocument;
