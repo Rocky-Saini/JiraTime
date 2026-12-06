@@ -6,7 +6,7 @@
 (function () {
   "use strict";
   var APP_ORIGIN = "__APP_ORIGIN__";
-  var VERSION = 6;
+  var VERSION = 7;
   var host = APP_ORIGIN.replace(/^https?:\/\//, "");
   var st = window.__JTM_STATE = window.__JTM_STATE || { acked: false, timer: null };
   st.progress = st.progress || "";
@@ -78,12 +78,14 @@
   }
   // ---------- driving Mynd's own pages in a hidden frame (same site, your session) ----------
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
-  function frame(url, id, ms) {
+  function frame(url, id, ms, open) {
     id = id || "jtm-frame"; ms = ms || 40000;
     return new Promise(function (resolve, reject) {
       var old = document.getElementById(id); if (old) old.remove();
       var f = document.createElement("iframe"); f.id = id;
-      f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups");     // no allow-top-navigation: the form can never reload this tab
+      // no allow-modals: Mynd's alerts cannot block this tab. No allow-top-navigation: the page cannot reload this tab —
+      // except for the week submit ("open"), where the agent catches that navigation itself (guardTop) and runs it in the frame.
+      f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups" + (open ? " allow-top-navigation" : ""));
       f.style.cssText = "position:fixed;left:-3000px;top:0;width:1200px;height:900px;border:0;visibility:hidden";
       var t = setTimeout(function () { reject(new Error("Mynd page did not load in " + Math.round(ms / 1000) + " s")); }, ms);
       f.onload = function () {
@@ -97,11 +99,13 @@
   /** Record alert / confirm texts of the framed page; confirms are answered with OK. */
   function hook(f) {
     var w = f.contentWindow; f.msgs = f.msgs || [];
+    try { w.parent = w; } catch (e) { /* */ }
     w.alert = function (m) { f.msgs.push(String(m)); }; w.confirm = function (m) { f.msgs.push(String(m)); return true; }; w.prompt = function (m) { f.msgs.push(String(m)); return ""; };
   }
   /** The same for every same-site frame inside the framed page (they may be created later by Mynd's scripts). */
   function hookAll(f) {
     var docs = []; try { docs = docsOf(f.contentDocument); } catch (e) { /* */ }
+    docs.forEach(function (d) { try { [].slice.call(d.forms || []).forEach(function (fm) { if (/^_(top|parent)$/i.test(fm.target || "")) fm.target = "_self"; }); } catch (e) { /* */ } });
     docs.forEach(function (d) { try { var w = d.defaultView; if (w && !w.__jtmHooked) { w.__jtmHooked = 1; w.alert = function (m) { f.msgs.push(String(m)); }; w.confirm = function (m) { f.msgs.push(String(m)); return true; }; w.prompt = function () { return ""; }; } } catch (e) { /* */ } });
     return docs;
   }
@@ -217,6 +221,28 @@
     }
     return "";
   }
+  /** Mynd's Submit may load a new page in the whole tab (top.location / form target=_top). That would end the agent, and a
+   *  sandboxed frame silently blocks it (nothing gets submitted). So that frame may navigate the tab, and while it works every
+   *  navigation of this tab is stopped (Navigation API) and done inside the frame instead — Mynd still gets the request. */
+  function guardTop(getWin, caught) {
+    var nav = window.navigation;
+    if (!nav || !nav.addEventListener) return function () {};
+    var h = function (e) {
+      if (!e.cancelable || e.hashChange || e.downloadRequest) return;
+      e.preventDefault();
+      var url = e.destination.url, fd = e.formData, w = getWin();
+      caught.push((fd ? "POST " : "GET ") + url.split("servlet.").pop().split("csrf")[0].slice(0, 140));
+      try {
+        if (fd) {
+          var form = w.document.createElement("form"); form.method = "post"; form.action = url; form.target = "_self"; form.style.display = "none";
+          fd.forEach(function (v, k) { if (typeof v !== "string") return; var i = w.document.createElement("input"); i.type = "hidden"; i.name = k; i.value = v; form.appendChild(i); });
+          w.document.body.appendChild(form); w.HTMLFormElement.prototype.submit.call(form);
+        } else w.location.href = url;
+      } catch (x) { caught.push("replay failed: " + x.message); }
+    };
+    nav.addEventListener("navigate", h);
+    return function () { nav.removeEventListener("navigate", h); };
+  }
   /** While a form runs, alerts / confirms of this tab (called by the framed page via parent.alert) must not block the agent. */
   function quietTop(f) {
     var a = window.alert, c = window.confirm;
@@ -294,11 +320,14 @@
       var out = []; hookAll(f).forEach(function (d) { [].slice.call(d.querySelectorAll("input[type=button],input[type=submit],button")).forEach(function (b) { var t = (b.value || txt(b)).trim(); if (t && out.indexOf(t) < 0) out.push(t); }); });
       return out.slice(0, 15).join(", ") || "none";
     };
-    var f = null, hit = null, wk = "";
+    var f = null, hit = null, wk = "", unguard = function () {};
+    try { return await submitWeekIn(); } finally { unguard(); }
+    async function submitWeekIn() {
     // Mynd's weekly timesheet page, going back week by week
     {
       prog("opening Mynd's timesheet page");
-      f = await frame("/asperm/servlet/ggs.erm.servlet.timesheet.TimeSheetS?mode=createTimesheet", "jtm-frame-ts", Math.max(8000, Math.min(30000, left() - 15000))); f.msgs = [];
+      unguard = guardTop(function () { return f.contentWindow; }, calls);
+      f = await frame("/asperm/servlet/ggs.erm.servlet.timesheet.TimeSheetS?mode=createTimesheet", "jtm-frame-ts", Math.max(8000, Math.min(30000, left() - 15000)), true); f.msgs = [];
       var h = await waitFor(function () { var x = head(f); return x.key ? x : null; }, Math.min(12000, left()));
       if (!h) return { ok: false, error: "Mynd timesheet page: week header (Week No …) not found. Buttons seen: " + buttons(f) };
       for (var step = 0; step < 12 && !same(h); step++) {
@@ -324,6 +353,8 @@
     if (readOnly) return { ok: true, week: wk, canSubmit: !!hit };
     if (!hit) return { ok: false, error: "Mynd shows no Submit button for " + (wk || monday) + " (already submitted, or not every day is filled?). Buttons seen: " + buttons(f) };
     // 3) press Submit and answer Mynd's own confirmation, if it shows one
+    var code = ""; try { var fn = (String(hit.btn.getAttribute("onclick") || "").match(/([A-Za-z_$][\w$]*)\s*\(/) || [])[1]; var src = fn && hit.doc.defaultView[fn]; if (typeof src === "function") code = String(src).replace(/\s+/g, " ").slice(0, 700); } catch (e) { /* */ }
+    var btnInfo = (hit.btn.tagName + " " + (hit.btn.value || txt(hit.btn)) + " onclick=" + String(hit.btn.getAttribute("onclick") || "").slice(0, 80)).trim();
     prog("pressing Submit for " + (wk || monday));
     spy(f);
     f.msgs = []; var restore = quietTop(f), navigated = false, yes = 0;
@@ -349,8 +380,8 @@
       }
       await sleep(1200);
     } finally { restore(); }
-    var btnInfo = (hit.btn.tagName + " " + (hit.btn.value || txt(hit.btn)) + " onclick=" + String(hit.btn.getAttribute("onclick") || "").slice(0, 80)).trim();
-    return { ok: true, week: wk, navigated: navigated, confirmed: yes, alerts: f.msgs.slice(), calls: calls.slice(0, 12), button: btnInfo, buttons: buttons(f) };
+    return { ok: true, week: wk, navigated: navigated, confirmed: yes, alerts: f.msgs.slice(), calls: calls.slice(0, 12), button: btnInfo, buttons: buttons(f), code: code };
+    }
   }
   /** Who is logged in, from this page (best effort; the app has other ways too). */
   function pageInfo() {

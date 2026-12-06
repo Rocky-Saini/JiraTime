@@ -175,7 +175,7 @@ function myJiraDay(iso) {
 }
 
 // ================= page =================
-const MY_AGENT_VERSION = 6;
+const MY_AGENT_VERSION = 7;
 function myPill() {
   const p = $("#myPill"); if (!p) return;
   p.className = "pill " + (MYA.ready ? "ok" : "warn");
@@ -415,7 +415,7 @@ async function mySendTs(iso, secs, desc, uidv) {
  *  Mynd's own "My timesheets" list is then read to prove it. Progress from the agent is shown while it works. */
 async function mySendSubmit(w) {
   const monday = w.monday;
-  if (MY.oldAgent) throw new Error("update the JiraTime Mynd Agent bookmark first (agent v6 is needed to submit weeks)");
+  if (MY.oldAgent) throw new Error("update the JiraTime Mynd Agent bookmark first (agent v7 is needed to submit weeks)");
   const poll = setInterval(async () => { try { const p = await myCall({ type: "MY_PING" }, 3000); if (p?.progress) { w.progress = p.progress.replace(/ · [^·]*$/, ""); myPlanDraw(); } } catch { /* busy */ } }, 2500);
   let r;
   try { r = await myCall({ type: "MY_SUBMITWEEK", monday, week: MY.weeks?.find((x) => x.start === monday)?.week || isoWeek(monday) }, 100000); }
@@ -432,7 +432,7 @@ async function mySendSubmit(w) {
   w.progress = "";
   if (!now || /draft|saved|new/i.test(now.status)) {
     const said = (r?.alerts?.length ? ` — Mynd said: ${r.alerts.join(" / ")}` : "")
-      + (r?.ok ? ` · details for JiraTime support: pressed [${r.button || "?"}], Mynd calls after it [${(r.calls || []).join(", ") || "none"}], buttons on the page [${r.buttons || "?"}]` : "");
+      + (r?.ok ? ` · details for JiraTime support: pressed [${r.button || "?"}], Mynd calls after it [${(r.calls || []).join(", ") || "none"}], buttons on the page [${r.buttons || "?"}]${r.code ? `, Submit code [${r.code}]` : ""}` : "");
     throw new Error(!r?.ok ? `${r?.error || "Submit failed"}${said}` : `Submit was pressed, but Mynd still shows the week as ${now?.status || "not started"}${said}`);
   }
   myHist.add({ kind: "submit", date: monday, ref: now.tsId, status: now.status, detail: `week ${now.week} · ${now.hours}h` });
