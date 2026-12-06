@@ -286,3 +286,21 @@ button.glstat{text-align:left;font:inherit;color:var(--tx);cursor:pointer}button
 code.sha{background:var(--cell);padding:1px 6px;border-radius:6px;font-size:12px}
 .gl-who a{color:var(--acc);text-decoration:none}.gl-who a:hover{text-decoration:underline}
 .glc-foot>span:nth-child(2){white-space:nowrap}
+/* ---------- Meet the developer ---------- */
+.dev{max-width:1050px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.dev-hero{display:flex;align-items:center;gap:24px;padding:28px;background:linear-gradient(135deg,rgba(99,102,241,.22),rgba(139,92,246,.12) 60%,transparent),var(--card);border:1px solid var(--bd)}
+.dev-av{width:104px;height:104px;flex:none;border-radius:28px;display:grid;place-items:center;font-size:38px;font-weight:800;color:#fff;letter-spacing:1px;background:linear-gradient(135deg,var(--acc),var(--acc2));box-shadow:0 12px 32px rgba(99,102,241,.45)}
+.dev-id h2{margin:0;font-size:30px}
+.dev-role{margin:4px 0 2px;font-size:16px;font-weight:600;background:linear-gradient(90deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.dev-links{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.dev-btn{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:10px;border:1px solid var(--bd);background:var(--bg2);color:var(--tx);text-decoration:none;font-size:13px}
+.dev-btn:hover{border-color:var(--acc)}
+.dev-btn.primary{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;border:0;font-weight:600}
+.dev-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.dev-grid h3{margin:0 0 10px}.dev-grid p{line-height:1.65;margin:0 0 8px}.dev-grid ul{margin:0;padding-left:18px;line-height:1.7}
+.dev-tags{display:flex;flex-wrap:wrap;gap:8px}
+.dev-tags span{padding:6px 12px;border-radius:999px;background:var(--cell);border:1px solid var(--bd);font-size:13px}
+.dev-feat{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.dev-feat button{font-size:12px;padding:10px 8px;text-align:left}
+.dev-cta{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+@media (max-width:820px){.dev-grid{grid-template-columns:1fr}.dev-hero{flex-direction:column;text-align:center}.dev-links{justify-content:center}.dev-feat{grid-template-columns:repeat(2,minmax(0,1fr))}}

@@ -6,7 +6,7 @@
 (function () {
   "use strict";
   var APP_ORIGIN = "__APP_ORIGIN__";
-  var VERSION = 7;
+  var VERSION = 8;
   var host = APP_ORIGIN.replace(/^https?:\/\//, "");
   var st = window.__JTM_STATE = window.__JTM_STATE || { acked: false, timer: null };
   st.progress = st.progress || "";
@@ -281,7 +281,7 @@
   /** Submit one week. Tries the week's own page first (direct link), then Mynd's timesheet page with the ◀ arrow.
    *  Every step is time-boxed (about 75 s in total) and reported in st.progress, so the app never waits blindly. */
   async function submitWeek(m, readOnly) {
-    var monday = String(m.monday || ""), t0 = Date.now(), budget = 75000;
+    var monday = String(m.monday || ""), t0 = Date.now(), budget = 120000;
     var left = function () { return budget - (Date.now() - t0); };
     var MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
     var isoOf = function (s) { var x = String(s).match(/(\d{1,2})-([A-Za-z]{3})-(\d{4})/); if (!x || MON[x[2].toLowerCase()] == null) return ""; var d = new Date(+x[3], MON[x[2].toLowerCase()], +x[1]); return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); };
@@ -352,36 +352,108 @@
     }
     if (readOnly) return { ok: true, week: wk, canSubmit: !!hit };
     if (!hit) return { ok: false, error: "Mynd shows no Submit button for " + (wk || monday) + " (already submitted, or not every day is filled?). Buttons seen: " + buttons(f) };
-    // 3) press Submit and answer Mynd's own confirmation, if it shows one
-    var code = ""; try { var fn = (String(hit.btn.getAttribute("onclick") || "").match(/([A-Za-z_$][\w$]*)\s*\(/) || [])[1]; var src = fn && hit.doc.defaultView[fn]; if (typeof src === "function") code = String(src).replace(/\s+/g, " ").slice(0, 700); } catch (e) { /* */ }
+    // 3) press Submit. Mynd's submit_ts() first shows its own "Are you sure you want to submit…" box (OK / Cancel)
+    //    and then opens TimeSheetS?mode=confirmation&… — the week is only submitted on that confirmation page.
+    var subWin = hit.doc.defaultView, fnName = (String(hit.btn.getAttribute("onclick") || "").match(/([A-Za-z_$][\w$]*)\s*\(/) || [])[1] || "", fnSrc = "";
+    try { if (fnName && typeof subWin[fnName] === "function") fnSrc = String(subWin[fnName]); } catch (e) { /* */ }
+    var code = fnSrc.replace(/\s+/g, " ").slice(0, 1500), confUrl = confirmationUrl(subWin, fnSrc, hit.doc);
     var btnInfo = (hit.btn.tagName + " " + (hit.btn.value || txt(hit.btn)) + " onclick=" + String(hit.btn.getAttribute("onclick") || "").slice(0, 80)).trim();
+    var before = okButtons(f), clicked = [hit.btn], yes = 0, navigated = false, path = "page";
     prog("pressing Submit for " + (wk || monday));
-    spy(f);
-    f.msgs = []; var restore = quietTop(f), navigated = false, yes = 0;
+    spy(f); f.msgs = []; var restore = quietTop(f);
     var nav = waitNav(f, Math.max(5000, left() - 3000)); nav.then(function (x) { navigated = navigated || x; });
     try {
       hit.btn.click();
       var t1 = Date.now();
-      while (Date.now() - t1 < 25000 && left() > 2000 && !navigated) {
-        await sleep(700);
-        spy(f);
-        var dlgBtn = null;
-        hookAll(f).forEach(function (d) {
-          if (dlgBtn) return;
-          [].slice.call(d.querySelectorAll(".ui-dialog, .modal, [role=dialog], .popup, .dialog, #dialog, .swal2-popup, .bootbox")).filter(visible).forEach(function (box) {
-            if (dlgBtn) return;
-            [].slice.call(box.querySelectorAll("input[type=checkbox]")).forEach(function (c) { if (!c.checked) { c.checked = true; fire(c); } });
-            dlgBtn = [].slice.call(box.querySelectorAll("button,input[type=button],input[type=submit],a")).filter(function (b) { return visible(b) && /^\s*(yes|ok|confirm|submit|proceed)\s*$/i.test(b.value || txt(b)); })[0] || null;
-          });
-        });
-        if (dlgBtn && yes < 2) { yes++; prog("confirming Mynd's question"); dlgBtn.click(); continue; }
-        if (f.msgs.length && Date.now() - t1 > 3000) break;              // Mynd answered with a message
-        if (!dlgBtn && Date.now() - t1 > 12000) break;                   // submitted in the background (no page change)
+      while (Date.now() - t1 < 20000 && left() > 25000 && !navigated) {
+        await sleep(700); spy(f); tickDialogs(f);
+        var fresh = okButtons(f).filter(function (b) { return before.indexOf(b) < 0 && clicked.indexOf(b) < 0; });
+        if (fresh.length && yes < 3) { yes++; clicked.push(fresh[0]); prog("answering Mynd's question (" + (fresh[0].value || txt(fresh[0])) + ")"); fresh[0].click(); continue; }
+        if (f.msgs.length && Date.now() - t1 > 3000) break;
+        if (Date.now() - t1 > 10000) break;
       }
       await sleep(1200);
     } finally { restore(); }
-    return { ok: true, week: wk, navigated: navigated, confirmed: yes, alerts: f.msgs.slice(), calls: calls.slice(0, 12), button: btnInfo, buttons: buttons(f), code: code };
+    prog("checking the week in Mynd");
+    var status = await weekStatus(monday);
+    if (draft(status)) {
+      var onConf = false; try { onConf = /mode=confirmation/i.test(f.contentWindow.location.href); } catch (e) { /* */ }
+      if (!onConf && confUrl && left() > 15000) { prog("opening Mynd's confirmation page"); f = await frame(confUrl, "jtm-frame-ts", Math.min(25000, left() - 5000), true); f.msgs = []; onConf = true; }
+      if (onConf) { path = "confirmation"; yes += await confirmPage(f, monday, left, spy); status = await weekStatus(monday); }
     }
+    return { ok: true, week: wk, navigated: navigated, confirmed: yes, path: path, status: status, confUrl: confUrl ? confUrl.split("?")[1].replace(/contextUserId=\d+/, "contextUserId=…").slice(0, 200) : "",
+      alerts: f.msgs.slice(), calls: calls.slice(0, 12), button: btnInfo, buttons: buttons(f), code: code };
+    }
+  }
+  var OKRE = /^\s*(yes|ok|okay|confirm|submit|proceed|continue)\s*$/i;
+  function okButtons(f) {
+    var out = [];
+    hookAll(f).forEach(function (d) { [].slice.call(d.querySelectorAll("button,input[type=button],input[type=submit],a,span[onclick],div[onclick]")).forEach(function (b) { if (visible(b) && OKRE.test(b.value || txt(b))) out.push(b); }); });
+    return out;
+  }
+  /** Declaration tick boxes and an empty remarks box inside a visible Mynd dialog / confirmation page. */
+  function tickDialogs(f, whole) {
+    hookAll(f).forEach(function (d) {
+      var boxes = whole ? [d.body] : [].slice.call(d.querySelectorAll(".ui-dialog, .modal, [role=dialog], .popup, .dialog, #dialog, .swal2-popup, .bootbox")).filter(visible);
+      boxes.forEach(function (box) {
+        if (!box) return;
+        [].slice.call(box.querySelectorAll("input[type=checkbox]")).forEach(function (c) { if (!c.checked && visible(c)) { c.checked = true; fire(c); } });
+        [].slice.call(box.querySelectorAll("textarea")).forEach(function (t) { if (!t.value && visible(t) && /remark|comment|reason/i.test(t.name + t.id)) setInput(t, "Submitted from JiraTime (hours as per Jira worklogs)"); });
+      });
+    });
+  }
+  var draft = function (s) { return !s || /draft|saved|new/i.test(s); };
+  /** Status of the week in Mynd's own "My timesheets" list (empty = not in the list). */
+  async function weekStatus(monday) {
+    try {
+      var r = await call("POST", BASE + "setup6.MyViewNavigation?modulename=mytimesheet_view&viewname=my", "mode=create");
+      var rows = String(r.text || "").split(/<row\d+>/).slice(1);
+      for (var i = 0; i < rows.length; i++) {
+        var v = (rows[i].match(/CDATA\[[\s\S]*?\]\]/g) || []).map(function (x) { return x.slice(6, -2).trim(); });
+        if ((v[1] || "").slice(0, 10) === monday) return v[5] || "";
+      }
+    } catch (e) { /* */ }
+    return "";
+  }
+  /** The confirmation address exactly as Mynd's submit function builds it: run its own statements up to "url = …". */
+  function confirmationUrl(win, src, doc) {
+    try {
+      var i = src.search(/\burl\s*=\s*["']/), b = src.indexOf("{"); if (i < 0 || b < 0 || b > i) return "";
+      var q = "", j = i;
+      for (; j < src.length; j++) { var c = src[j]; if (q) { if (c === "\\") j++; else if (c === q) q = ""; } else if (c === '"' || c === "'") q = c; else if (c === ";" || c === "\n") break; }
+      var head = src.slice(b + 1, j + 1);
+      if (/\b(confirm|alert|submit|open|location|ajax|XMLHttpRequest|showModal)\b/i.test(head.replace(/(["'])(?:\\.|(?!\1).)*\1/g, "''"))) return "";     // only plain assignments may run
+      var u = new win.Function(head + "\n;return url;").call(win);
+      if (!u || !/mode=confirmation/i.test(u)) return "";
+      var abs = new URL(u, doc.location.href);
+      if (abs.origin !== location.origin || !/\/ggs\.erm\.servlet\.timesheet\.TimeSheetS$/.test(abs.pathname)) return "";
+      return abs.pathname + abs.search;
+    } catch (e) { return ""; }
+  }
+  /** On Mynd's confirmation page: tick the declaration, press Submit / OK, answer the questions; up to 3 rounds. */
+  async function confirmPage(f, monday, left, spy) {
+    var n = 0;
+    for (var round = 0; round < 3 && left() > 6000; round++) {
+      var btn = await waitFor(function () { var docs = hookAll(f); for (var i = 0; i < docs.length; i++) { var s = submitBtn(docs[i]); if (s && visible(s)) return s; } return okButtons(f)[0] || null; }, Math.min(8000, left() - 3000));
+      if (!btn) break;
+      tickDialogs(f, true);
+      prog("confirming the submit on Mynd's confirmation page (" + (btn.value || txt(btn)) + ")");
+      spy(f); var restore = quietTop(f), moved = false, nv = waitNav(f, Math.min(15000, left() - 2000)); nv.then(function (x) { moved = x; });
+      var seen = okButtons(f);
+      try {
+        btn.click(); n++;
+        for (var t = Date.now(); !moved && Date.now() - t < 12000 && left() > 3000;) {
+          await sleep(600); tickDialogs(f);
+          var fr = okButtons(f).filter(function (x) { return seen.indexOf(x) < 0; })[0];      // a question Mynd just showed
+          if (fr) { seen.push(fr); fr.click(); n++; }
+        }
+        await sleep(1000);
+      }
+      finally { restore(); }
+      if (!draft(await weekStatus(monday))) break;
+      if (!moved) break;
+    }
+    return n;
   }
   /** Who is logged in, from this page (best effort; the app has other ways too). */
   function pageInfo() {

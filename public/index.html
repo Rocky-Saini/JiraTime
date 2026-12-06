@@ -22,6 +22,7 @@
     <button class="nav" data-view="history">🕘 History &amp; Undo</button>
     <button class="nav" data-view="settings">⚙️ Settings</button>
     <button class="nav" data-view="help">📖 How to use</button>
+    <button class="nav" data-view="dev">👨‍💻 Developer</button>
   </nav>
   <div class="side-foot"><button class="nav nwnav glnav" data-view="gitlab">🦊 GitLab Workspace</button><button class="nav nwnav mynav" data-view="mynd">🟢 Mynd Timesheet</button><button class="nav nwnav" data-view="nw">🏢 NewersWorld Timesheet</button><button id="themeBtn" class="ghost">🌗 Theme</button></div>
 </aside>
@@ -321,7 +322,8 @@
     <div class="help">
       <div class="card help-hero">
         <h2>📖 How to use JiraTime</h2>
-        <p>JiraTime fills your Jira worklogs for many days at once, logs your normal day automatically, keeps Issue fields (estimate, dev dates, AI usage) up to date, and syncs the NewersWorld timesheet.</p>
+        <p>JiraTime fills your Jira worklogs for many days at once, logs your normal day automatically, logs time from your commit messages, keeps Issue fields (status, estimate, dev dates, AI usage) up to date, shows your AI efficiency, gives you a GitLab workspace, and syncs your Jira work to the Mynd and NewersWorld timesheets.</p>
+        <p class="muted tiny">New here? Do <b>1 · Getting started</b>, then <b>16 · Mynd</b> if you fill the Mynd timesheet. Every page has an “Open …” button at the end of its section.</p>
         <div id="helpToc" class="help-toc">
           <button class="small" data-sec="h-start">1 · Getting started</button>
           <button class="small" data-sec="h-cal">2 · Calendar &amp; bulk fill</button>
@@ -339,6 +341,9 @@
           <button class="small" data-sec="h-gl">14 · GitLab workspace</button>
           <button class="small" data-sec="h-ct">15 · Time from commits</button>
           <button class="small" data-sec="h-my">16 · Mynd timesheet</button>
+          <button class="small" data-sec="h-myfaq">17 · Mynd problems &amp; answers</button>
+          <button class="small" data-sec="h-keys">18 · Shortcuts &amp; tips</button>
+          <button class="small" data-go="dev">👨‍💻 Meet the developer</button>
         </div>
       </div>
 
@@ -480,26 +485,66 @@
         <h3>12 · Settings &amp; holidays</h3>
         <ul>
           <li>Daily target hours (default 8), default duration and start time, delay between requests, allow weekends.</li>
-          <li><b>Holidays &amp; leave:</b> add single dates or ranges; they are skipped everywhere and shown striped on the calendar.</li>
+          <li><b>Holidays &amp; leave:</b> add single dates or ranges; they are skipped everywhere (Jira fill, auto-log, Mynd attendance, Mynd timesheet and the “week complete” check) and shown striped on the calendar (🏖 on the Mynd calendar).</li>
           <li><b>Remove saved credentials</b> deletes the token and all saved Jira data from this browser — use it on shared computers.</li>
         </ul>
       </div>
 
       <div class="card" id="h-my">
         <h3>16 · Mynd timesheet &amp; attendance</h3>
-        <p>Fills the Mynd (myemploywise.com) weekly timesheet from Jira and sends past-attendance requests, for many days at once. It works wherever Mynd opens for you (e.g. in the VDI browser), because it uses the Mynd tab you are logged into.</p>
+        <p>Fills the Mynd (myemploywise.com) weekly timesheet from your Jira worklogs, sends past-attendance requests for days you forgot to mark, and submits complete weeks for approval. It uses the Mynd tab you are already logged into, so it works wherever Mynd opens for you (e.g. the VDI browser).</p>
+        <h4>One-time setup</h4>
         <ol>
-          <li><b>Connect:</b> open <b>🟢 Mynd Timesheet</b> → <b>↗ Open Mynd</b> → in the Mynd tab click the bookmark <b>⭐ JiraTime Mynd Agent</b> (drag it to the bookmarks bar once). The pill turns green with your name.</li>
-          <li><b>See everything:</b> the calendar shows each day's Mynd status (P present, A absent, ⏳ request pending, 🏖 leave, 🎉 holiday, off), the timesheet hours (🗒) and your Jira hours (🔷). Below: your recent timesheets with status, and your requests with approver and status.</li>
-          <li><b>Pick days:</b> click days, or use <b>Select absent days</b> / <b>Select days to fill</b> (Jira time but no Mynd entry).</li>
-          <li><b>Timesheet:</b> choose Activity, Account, Project (searchable), Activity group and Sub group once — JiraTime remembers them. Hours = Jira hours of that day, a fixed number, or the shift hours. The description is built from your Jira worklogs (issue key, summary, your comments) and can be edited per day in the preview.</li>
-          <li><b>Attendance:</b> for absent working days in the past, a past-attendance request with your in/out time is sent (it goes to your manager for approval).</li>
-          <li><b>Preview → Apply:</b> the preview shows exactly what happens per day. Days that already have a timesheet entry, a pending request, leave, a holiday or a weekly off are skipped (weekly off / holiday can be included with the tick box).</li>
-          <li><b>⚡ Sync with Jira (daily):</b> fill Jira as usual, then press <b>Sync with Jira</b>. JiraTime compares every day of the period (this week / shown month / month before): missing timesheet days get an entry with your Jira hours and description, absent days get a past-attendance request with your reason, and days where Mynd and Jira hours differ are listed. The preview opens as a popup — untick anything you do not want, press <b>Apply</b>, and every row shows proof read back from Mynd. Then JiraTime offers the <b>final submission</b> of the weeks that are now complete; nothing is submitted without that second confirmation.</li>
-          <li><b>🗂 History:</b> everything JiraTime sent (attendance, entries, submitted weeks) with the Mynd number and the current status (<b>⟳ Check status in Mynd</b>). <b>Modify</b> / <b>Undo</b> are offered while the week is still a draft: the week opens in your Mynd tab to change or delete the entry, and the history is re-checked when you come back.</li>
+          <li>Open <b>🟢 Mynd Timesheet</b> (bottom of the sidebar) and drag the ⭐ <b>JiraTime Mynd Agent</b> link to your bookmarks bar. If it cannot be dragged, use <b>Copy script</b> and paste it in the Mynd tab's DevTools console.</li>
+          <li>Press <b>↗ Open Mynd</b>, log in if asked, and click the bookmark <b>in the Mynd tab</b>. A green note “JiraTime connected ✓” appears there and the pill in JiraTime turns green with your name.</li>
+          <li>On the <b>📝 Billable timesheet</b> tab choose Activity, Account, Project (searchable), Activity group and Sub group once. JiraTime remembers them.</li>
+          <li>On the <b>🕘 Past attendance</b> tab check the in / out time (default 09:30 – 18:30), the reason (taken from Mynd's own list) and optional remarks.</li>
+          <li>Mark leave and holidays in <b>⚙ Settings → Holidays &amp; leave</b>; those days are never sent to Mynd.</li>
         </ol>
-        <p class="muted tiny">The agent only makes the timesheet / attendance calls JiraTime needs, with your own Mynd session. No password or cookie is stored or sent anywhere.</p>
+        <h4>Every week: ⚡ Sync with Jira (3 steps)</h4>
+        <p>Log your work in Jira as usual. Then choose the period (this week / shown month / month before) and press <b>⚡ Sync with Jira</b>. A popup walks through three steps; nothing is sent before you press Apply or Submit.</p>
+        <ol>
+          <li><b>🕘 Attendance</b> — past working days that Mynd shows as absent get a past-attendance request with your times and reason (it goes to your manager). Left out, with the reason shown: days already present, days already applied for (waiting for approval), leave in Mynd or in JiraTime settings, holidays, weekly offs, today and future days. <i>Apply</i> → every row shows the Mynd request number as proof → <i>Next</i>.</li>
+          <li><b>📝 Billable timesheet</b> — pick <b>Fill timesheet for</b>: this period, the whole month, or one week. <b>Hours per day</b>: <i>full Mynd day (9h) on days with Jira work</i> (default — Jira 8h, Mynd 9h is fine) or <i>same as Jira</i>. The description is built from that day's Jira worklogs (key, summary, your comments) and can be edited per row. Days that already have a Mynd entry are never changed. <i>Apply</i> → each row shows the Mynd entry number read back from Mynd → <i>Next</i>.</li>
+          <li><b>📤 Submit weeks</b> — weeks that are over (or Fri–Sun of this week), still a draft, and have an entry on every working day. Tick the weeks and press <b>Submit</b>; a second confirmation follows because a submitted week cannot be changed any more. The agent opens the week on Mynd's timesheet page, presses Submit, answers Mynd's “Are you sure…” question and the confirmation page, and then reads <i>My timesheets</i>: only when Mynd shows the week as <b>Pending</b> (= submitted, waiting for approval) you get the ✓.</li>
+        </ol>
+        <p>Each step has <b>Skip →</b>. While sending, the row shows the seconds and what the agent is doing; <b>Hide — keep running</b> closes the popup and the result opens when it is done.</p>
+        <h4>Doing it by hand</h4>
+        <ul>
+          <li><b>Calendar:</b> P present, A absent, ⏳ already applied / pending, 🏖 leave (Mynd or JiraTime), 🎉 holiday, off = weekly off; 🗒 Mynd hours, 🔷 Jira hours. Click days, or use <b>Select absent days</b> / <b>Select days to fill</b>, then <b>Preview</b> → <b>Apply</b>.</li>
+          <li><b>My timesheets</b> (below the calendar): status of every week, <b>Submit</b> for a draft week, <b>Open in Mynd</b> (opens in a separate tab, the linked tab stays as it is).</li>
+          <li><b>My requests:</b> your attendance and leave requests with status and approver.</li>
+          <li><b>🗂 History:</b> everything JiraTime sent with the Mynd number and the current status (<b>⟳ Check status in Mynd</b>), CSV export. <b>Modify</b> / <b>Undo</b> open the week in Mynd while it is still a draft.</li>
+        </ul>
+        <h4>Staying connected</h4>
+        <ul>
+          <li>Keep the Mynd tab open. Refreshing JiraTime reconnects by itself in a few seconds.</li>
+          <li>If the Mynd tab is reloaded, closed or logged out, the pill says so: log in again and click the bookmark once more.</li>
+          <li>When JiraTime shows “Your agent bookmark is an older version”: delete the bookmark, drag the new one, click it in the Mynd tab.</li>
+        </ul>
+        <p class="muted tiny">The agent only makes the timesheet / attendance calls listed in its code, with your own Mynd session. No password or cookie is stored or sent anywhere.</p>
         <button class="small" data-go="mynd">Open Mynd timesheet</button>
+      </div>
+      <div class="card" id="h-myfaq">
+        <h3>17 · Mynd problems &amp; answers</h3>
+        <dl class="faq">
+          <dt>Pill says “Mynd not connected” / “Mynd tab not answering”</dt><dd>Go to the Mynd tab (log in again if needed) and click the bookmark. If you opened Mynd yourself, use <b>↗ Open JiraTime (linked)</b> on the box the agent shows in Mynd.</dd>
+          <dt>A day I already applied for shows up again</dt><dd>Mynd's request list only returns the newest 10 requests; JiraTime also uses Mynd's calendar and its own History. Press ⟳ (read Mynd again). If it still shows, the request was probably rejected or cancelled.</dd>
+          <dt>“Submit was pressed, but Mynd still shows the week as Draft”</dt><dd>The message lists what the agent saw (button, Mynd calls, confirmation page). Check that every working day has an entry, then try again; if it repeats, send a screenshot of the message to the developer.</dd>
+          <dt>“Mynd form: field not found”</dt><dd>Mynd changed its page. The message contains what was found; send it to the developer. Meanwhile tick “send directly if the form cannot be filled” (no reason attached).</dd>
+          <dt>Mynd 9h, Jira 8h</dt><dd>Fine — the default fills a full Mynd day on days with Jira work. Only days with <i>fewer</i> hours in Mynd than in Jira are listed.</dd>
+          <dt>“A new version of JiraTime is available”</dt><dd>Appears only when the app really changed (checked every 30 min). <b>Later</b> hides it for that version.</dd>
+        </dl>
+      </div>
+      <div class="card" id="h-keys">
+        <h3>18 · Shortcuts &amp; tips</h3>
+        <ul>
+          <li><b>Ctrl + K</b> — search pages, issues, projects, merge requests and actions from anywhere.</li>
+          <li><b>⚡ Quick log</b> box — type <code>2h DSM, 6h FUL2-123 today</code> and press Enter.</li>
+          <li><b>Esc</b> closes a popup; <b>Enter</b> confirms a dialog.</li>
+          <li><b>🌗 Theme</b> switches dark / light. Pin the JiraTime tab so the auto-log and commit time keep running.</li>
+          <li>Every change that goes to Jira or Mynd is listed in a History with Undo where the system allows it.</li>
+        </ul>
       </div>
       <div class="card" id="h-ct">
         <h3>15 · Time from commits (⏱ Commit time)</h3>
@@ -552,6 +597,56 @@
           <dt>The auto-log did not run</dt><dd>The JiraTime tab was closed or asleep at that time. Open it — missed days are offered. Check the run log on the Automation page.</dd>
           <dt>NewersWorld says “not connected”</dt><dd>Open NewersWorld with the button on this page and click the bookmark in that tab. Re-create the bookmark if you moved JiraTime to a new address.</dd>
         </dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-dev" class="view">
+    <div class="dev">
+      <div class="card dev-hero">
+        <div class="dev-av">RS</div>
+        <div class="dev-id">
+          <h2>Rocky Saini</h2>
+          <p class="dev-role">Backend &amp; AI Engineer · creator of JiraTime</p>
+          <p class="muted">Axis Max Life Insurance</p>
+          <div class="dev-links">
+            <a class="dev-btn" href="mailto:rocky.saini@axismaxlife.com">✉ rocky.saini@axismaxlife.com</a>
+            <a class="dev-btn" href="tel:+919027437997">📞 +91 90274 37997</a>
+          </div>
+        </div>
+      </div>
+      <div class="dev-grid">
+        <div class="card">
+          <h3>About me</h3>
+          <p>I am a backend and AI engineer who likes turning repetitive work into one click. I build APIs, integrations and automation, and I use AI tools such as Kiro every day to deliver faster without cutting corners.</p>
+          <p>JiraTime started with one question: why do we spend time every week logging time? It grew into a full workspace: bulk Jira worklogs, auto-log, time from commits, AI efficiency, a GitLab workspace and Mynd / NewersWorld timesheet sync.</p>
+        </div>
+        <div class="card">
+          <h3>What I work on</h3>
+          <div class="dev-tags"><span>Backend APIs</span><span>Node.js</span><span>AI-assisted development</span><span>Automation</span><span>Integrations</span><span>Jira &amp; GitLab APIs</span><span>AWS</span><span>Developer tools</span></div>
+        </div>
+        <div class="card">
+          <h3>How I build</h3>
+          <ul>
+            <li><b>Nothing changes without a preview.</b> Every Jira or Mynd change is shown first and checked again afterwards.</li>
+            <li><b>Your data stays yours.</b> Tokens stay on your laptop or in your browser; sessions are never copied.</li>
+            <li><b>Proof, not promises.</b> A ✓ appears only after the result was read back from the system.</li>
+            <li><b>Simple to use.</b> One button for the daily job, details only when you need them.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Built into JiraTime</h3>
+          <div class="dev-feat">
+            <button data-go2="dashboard">📅 Bulk worklogs</button><button data-go2="automation">⏰ Daily auto-log</button><button data-go2="committime">⏱ Time from commits</button>
+            <button data-go2="fields">📝 Issue fields &amp; status</button><button data-go2="ai">🤖 AI efficiency</button><button data-go2="gitlab">🦊 GitLab workspace</button>
+            <button data-go2="mynd">🟢 Mynd sync</button><button data-go2="nw">🏢 NewersWorld sync</button><button data-go2="reports">📊 Reports</button>
+          </div>
+        </div>
+      </div>
+      <div class="card dev-cta">
+        <div><b>Have an idea, found a bug, or want JiraTime for your team?</b><p class="muted tiny" style="margin:4px 0 0">Send a screenshot of the message and what you were doing; I usually reply the same day.</p></div>
+        <span class="grow"></span>
+        <a class="dev-btn primary" href="mailto:rocky.saini@axismaxlife.com?subject=JiraTime%20feedback">✉ Write to Rocky</a>
       </div>
     </div>
   </section>

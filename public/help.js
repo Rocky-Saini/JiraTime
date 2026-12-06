@@ -9,3 +9,8 @@
     if (go) document.querySelector(`.nav[data-view="${go.dataset.go}"]`)?.click();
   });
 })();
+// "Meet the developer" page: feature buttons open that page
+document.getElementById("view-dev")?.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-go2]");
+  if (b) document.querySelector(`.nav[data-view="${b.dataset.go2}"]`)?.click();
+});
