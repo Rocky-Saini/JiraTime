@@ -229,8 +229,14 @@ function myRender() {
   box.innerHTML = `${MY.err ? `<div class="warnbox">⚠ ${esc(MY.err)}</div>` : ""}
     ${MY.oldAgent ? '<div class="warnbox">⚠ Your <b>JiraTime Mynd Agent</b> bookmark is an older version. Delete it, drag the ⭐ link above to the bookmarks bar again, and click it in the Mynd tab — needed for attendance with a reason and for submitting weeks.</div>' : ""}
     <div class="stats my-stats" id="myStats">${myStats()}</div>
-    <div class="my-modes"><button class="${att ? "" : "on"}" data-myact="mode:ts"><b>📝 Billable timesheet</b><span>hours, project and description from Jira</span></button>
-      <button class="${att ? "on" : ""}" data-myact="mode:att"><b>🕘 Past attendance</b><span>days you forgot to mark, with a reason</span></button></div>
+    <div class="card my-sync"><div><b>⚡ Sync Mynd with Jira</b><p class="muted tiny" style="margin:2px 0 0">Compares every day with your Jira worklogs: fills missing timesheet days, requests attendance for absent days, then asks before submitting complete weeks.</p></div>
+      <span class="grow"></span><label class="tiny muted">Period <select id="mySyncP"><option value="week" ${MY.prefs.syncPeriod === "week" ? "selected" : ""}>This week</option><option value="month" ${(MY.prefs.syncPeriod || "month") === "month" ? "selected" : ""}>${MONTHS[MY.m]} (shown month)</option><option value="last" ${MY.prefs.syncPeriod === "last" ? "selected" : ""}>Month before</option></select></label>
+      <label class="check tiny"><input type="checkbox" id="mySyncA" ${MY.prefs.syncAtt !== false ? "checked" : ""}> include attendance</label>
+      <button class="primary my-syncbtn" data-myact="sync" style="width:auto;margin:0">⚡ Sync with Jira</button></div>
+    <div class="my-modes"><button class="${MY.mode === "ts" ? "on" : ""}" data-myact="mode:ts"><b>📝 Billable timesheet</b><span>pick days, project and hours yourself</span></button>
+      <button class="${att ? "on" : ""}" data-myact="mode:att"><b>🕘 Past attendance</b><span>days you forgot to mark, with a reason</span></button>
+      <button class="${MY.mode === "hist" ? "on" : ""}" data-myact="mode:hist"><b>🗂 History</b><span>everything sent, proof, status, modify / undo</span></button></div>
+    ${MY.mode === "hist" ? myHistHtml() : `
     <div class="my-grid">
       <div class="card my-cal-card">
         <div class="row-actions" style="margin:0 0 8px"><button class="small" data-myact="prev">◀</button><b class="my-mt">${MONTHS[MY.m]} ${MY.y}</b><button class="small" data-myact="next">▶</button><span class="grow"></span>
@@ -240,8 +246,7 @@ function myRender() {
         <div class="legend tiny">${att ? '<span><i class="lg my-p"></i>present</span><span><i class="lg my-a"></i>absent — can be requested</span><span><i class="lg my-r"></i>request pending</span><span><i class="lg my-off"></i>off / holiday / leave</span>'
           : '<span><i class="lg my-p"></i>timesheet filled</span><span><i class="lg my-a"></i>Jira time, no timesheet</span><span><i class="lg my-off"></i>off / holiday</span><span>🗒 Mynd · 🔷 Jira hours</span>'}</div>
       </div>
-      <div class="card my-form">${att ? myAttForm() : myTsForm()}</div></div>
-    <div id="myPlan"></div>
+      <div class="card my-form">${att ? myAttForm() : myTsForm()}</div></div>`}
     <div class="my-grid">
       <div class="card"><h4 style="margin:0 0 8px">My timesheets</h4><table class="gl-tbl">${(MY.weeks || []).slice(0, 10).map((w) => { const draft = /draft|saved|new/i.test(w.status);
         return `<tr><td><b>Week ${w.week}</b><small class="muted">${esc(prettyDate(w.start))} – ${esc(prettyDate(w.end))}</small></td><td>${w.hours}h</td><td><span class="eff ${/approv/i.test(w.status) ? "good" : /reject/i.test(w.status) ? "low" : draft ? "over" : "noest"}">${esc(w.status)}</span></td>
@@ -253,6 +258,9 @@ function myRender() {
     else { Object.assign(P, { hours: $("#myHrs").value, fixed: +$("#myFix").value || 9, offDays: $("#myOff").checked }); $("#myFixL").classList.toggle("hidden", P.hours !== "fixed"); }
     mySave();
   };
+  $("#mySyncP").onchange = (e) => { MY.prefs.syncPeriod = e.target.value; mySave(); };
+  $("#mySyncA").onchange = (e) => { MY.prefs.syncAtt = e.target.checked; mySave(); };
+  if (MY.mode === "hist") return;
   box.querySelectorAll(".my-form input, .my-form select, .my-form textarea").forEach((el) => { if (!/myProj|myAct|myAcc|myGrp|mySub/.test(el.id)) el.addEventListener("change", save); });
   if (att) myReasons(); else myPickers();
   myCalDraw(); myMonthData().then(() => { myCalDraw(); const st = $("#myStats"); if (st) st.innerHTML = myStats(); });
@@ -342,119 +350,242 @@ async function myPickers() {
 }
 const myNameOf = (list, id) => list?.find((x) => String(x.id) === String(id))?.name || "";
 
-// ================= preview =================
+// ================= history (what JiraTime sent, with proof) =================
+const myHist = {
+  get() { try { return JSON.parse(localStorage.getItem("jiratime.mynd.hist") || "[]"); } catch { return []; } },
+  add(e) { const l = this.get(); l.unshift({ id: uid(), at: new Date().toISOString(), ...e }); localStorage.setItem("jiratime.mynd.hist", JSON.stringify(l.slice(0, 1000))); },
+  set(l) { localStorage.setItem("jiratime.mynd.hist", JSON.stringify(l)); },
+};
+
+// ================= one Mynd action each, with proof read back =================
+async function mySendAtt(iso, uidv) {
+  const P = MY.prefs, [ih, im] = P.inT.split(":").map(Number), [oh, om] = P.outT.split(":").map(Number);
+  if (MY.oldAgent) throw new Error("update the JiraTime Mynd Agent bookmark first");
+  const res = await myCall({ type: "MY_PASTFORM", data: { date: mySlash(iso), inH: ih % 12 || 12, inM: im, inAP: ih >= 12 ? "pm" : "am", outH: oh % 12 || 12, outM: om, outAP: oh >= 12 ? "pm" : "am", reason: P.reason, remarks: P.remarks || "" } }, 90000);
+  if (!res?.ok) throw new Error(res?.error || "Mynd form failed");
+  const bad = (res.alerts || []).find((m) => !/success|submitted|saved|sent/i.test(m));
+  await sleep(1200); await myLoadRequests();
+  const q = MY.requests.find((x) => /OD_PA|Past/i.test(x.type) && x.from === iso && !/reject|cancel/i.test(x.status));
+  if (!q) throw new Error(bad ? `Mynd said: ${bad}` : "submitted, but the request does not appear in My requests — check Mynd");
+  myHist.add({ kind: "att", date: iso, ref: q.id, status: q.status, detail: `${myAmPm(P.inT)} – ${myAmPm(P.outT)} · ${P.reason}${P.remarks ? " · " + P.remarks : ""}` });
+  void uidv;
+  return `request #${esc(q.id)} · ${esc(q.status)}${q.approver ? " · " + esc(q.approver) : ""}`;
+}
+async function mySendTs(iso, secs, desc, uidv) {
+  const P = MY.prefs, act = MY.meta.acts?.find((a) => a.id === P.act); if (!act || !P.proj) throw new Error("choose activity and project first");
+  const mon = myMon(iso), sun = ymdOf(addDays(myD(mon), 6));
+  const x = myXml(await myPost("timesheet.TimeSheetAjaxS", { mode: "insertTimesheetRecord", ts_user_id: uidv, tsd_date: myDMY(iso), ts_start_date: mon, ts_end_date: myLoose(sun), ts_week_no: isoWeek(mon), tsd_time: myHM(secs), tsd_bill_time: "",
+    tsd_act_type_id: act.id, tsd_acct_id: P.acc, tsd_proj_id: P.proj, tsd_mile_id: 0, tsd_agrp_id: P.grp, tsd_asgrp_id: P.sub, tsd_desc: String(desc).slice(0, 950), acc_mgr_id: 0, proj_mgr_id: 0, tsd_bill_flag: 0, act_tsk_id_str_arr: "" }));
+  const tid = xv(x.documentElement, "timesheet_id"); if (!tid || tid === "0") throw new Error(x.documentElement?.textContent.trim().slice(0, 160) || "Mynd did not save the entry");
+  await myLoadWeeks().catch(() => {});
+  const w = await myLoadWeek(mon, true), e = w.entries.find((y) => y.id === tid) || w.entries.find((y) => y.date === iso);
+  if (!e) throw new Error(`Mynd answered entry ${tid}, but it is not in the week when read back`);
+  myHist.add({ kind: "ts", date: iso, ref: e.id, mins: e.mins, project: e.project || "", detail: String(desc).slice(0, 300), week: mon, status: MY.weeks?.find((y) => y.start === mon)?.status || "Draft" });
+  return `entry #${esc(e.id)} · ${fmtH(e.mins * 60)} · ${esc(e.project || "")}`;
+}
+async function mySendSubmit(monday) {
+  if (MY.oldAgent) throw new Error("update the JiraTime Mynd Agent bookmark first");
+  const r = await myCall({ type: "MY_SUBMITWEEK", monday }, 120000);
+  if (!r?.ok) throw new Error(r?.error || "Submit failed");
+  await sleep(1500); await myLoadWeeks();
+  const now = MY.weeks.find((x) => x.start === monday);
+  if (!now || /draft|saved|new/i.test(now.status)) throw new Error(`Mynd still shows the week as ${now?.status || "not started"}${r.alerts?.length ? ` — Mynd said: ${r.alerts.join(" / ")}` : ""}`);
+  myHist.add({ kind: "submit", date: monday, ref: now.tsId, status: now.status, detail: `week ${now.week} · ${now.hours}h` });
+  return `week ${now.week} · ${now.hours}h · now “${esc(now.status)}”`;
+}
+
+// ================= building a plan =================
+const myOff = (i) => i.type === "WO" || i.type === "H";
+function myAttRow(iso) {
+  const i = myDayInfo(iso), jd = myJiraDay(iso), r = { kind: "att", iso, i, jd };
+  if (iso >= todayStr()) r.skip = "today / future — use Mark In on Mynd";
+  else if (myOff(i)) r.skip = i.holiday || MYDT[i.type];
+  else if (i.present) r.skip = `already present${i.inT ? " (in " + i.inT + ")" : ""}`;
+  else if (i.req) r.skip = `request #${i.req.id} already ${i.req.status.toLowerCase()}`;
+  else if (i.leave) r.skip = `on leave (${i.leave.status.toLowerCase()})`;
+  else r.todo = { text: `${myAmPm(MY.prefs.inT)} – ${myAmPm(MY.prefs.outT)}`, reason: MY.prefs.reason, remarks: MY.prefs.remarks || "" };
+  return r;
+}
+function myTsRow(iso, hoursMode) {
+  const P = MY.prefs, i = myDayInfo(iso), jd = myJiraDay(iso), r = { kind: "ts", iso, i, jd }, how = hoursMode || P.hours;
+  const secs = how === "jira" ? jd.secs : how === "avail" ? Math.round(i.avail * 3600) : Math.round(P.fixed * 3600);
+  if (i.ents.length) r.skip = `already ${fmtH(i.mins * 60)} (${i.ents.map((e) => e.project).join(", ").slice(0, 60)})`;
+  else if (myOff(i) && !P.offDays) r.skip = i.holiday || MYDT[i.type];
+  else if (i.leave && /approv/i.test(i.leave.status) && !/pending/i.test(i.leave.status)) r.skip = "on leave";
+  else if (!secs) r.skip = how === "jira" ? "no time logged in Jira" : "0 hours";
+  else if (secs > 24 * 3600) r.skip = "more than 24h";
+  else r.todo = { secs, desc: jd.desc || "Development" };
+  return r;
+}
+async function myReadDays(dates) {
+  await Promise.all([...new Set(dates.map((d) => d.slice(0, 7)))].map((k) => { const [y, m] = k.split("-").map(Number); return Promise.all([loadMonth(y, m - 1).catch(() => {}), MY.cal[k] ? null : myLoadCal(y, m - 1).catch(() => {})]); }));
+  await Promise.all([myLoadRequests(), myLoadWeeks()]);
+  await pool([...new Set(dates.map(myMon))], 2, (mo) => myLoadWeek(mo, true));
+}
 async function myPreview() {
   const sel = mySel(), att = MY.mode === "att";
   if (!sel.size) return toast("Select days in the calendar first");
-  const P = MY.prefs, dates = [...sel].sort(), today = todayStr();
-  if (!att && !P.proj) return toast("Choose a project");
-  if (att && !P.reason) P.reason = $("#myReason")?.value || "";
-  const out = $("#myPlan"); out.innerHTML = '<div class="card"><p class="muted"><span class="spin"></span> Checking Mynd and Jira for the selected days…</p></div>';
-  try {
-    await Promise.all([...new Set(dates.map((d) => d.slice(0, 7)))].map((k) => { const [y, m] = k.split("-").map(Number); return loadMonth(y, m - 1).catch(() => {}); }));
-    await myLoadRequests();
-    await pool([...new Set(dates.map(myMon))], 2, (mo) => myLoadWeek(mo, true));
-  } catch (e) { out.innerHTML = `<div class="warnbox">⚠ ${esc(e.message)}</div>`; return; }
-  MY.planMode = MY.mode;
-  MY.plan = dates.map((iso) => {
-    const i = myDayInfo(iso), jd = myJiraDay(iso), off = i.type === "WO" || i.type === "H", row = { iso, i, jd };
-    if (att) {
-      if (iso >= today) row.skip = "today / future — use Mark In on Mynd";
-      else if (off) row.skip = i.holiday || MYDT[i.type];
-      else if (i.present) row.skip = `already present${i.inT ? " (in " + i.inT + ")" : ""}`;
-      else if (i.req) row.skip = `request #${i.req.id} already ${i.req.status.toLowerCase()}`;
-      else if (i.leave) row.skip = `on leave (${i.leave.status.toLowerCase()})`;
-      else row.todo = { text: `${myAmPm(P.inT)} – ${myAmPm(P.outT)}`, reason: P.reason, remarks: P.remarks || "" };
-    } else {
-      const secs = P.hours === "jira" ? jd.secs : P.hours === "avail" ? Math.round(i.avail * 3600) : Math.round(P.fixed * 3600);
-      if (i.ents.length) row.skip = `already ${fmtH(i.mins * 60)} (${i.ents.map((e) => e.project).join(", ").slice(0, 60)})`;
-      else if (off && !P.offDays) row.skip = i.holiday || MYDT[i.type];
-      else if (i.leave && /approv/i.test(i.leave.status) && !/pending/i.test(i.leave.status)) row.skip = "on leave";
-      else if (!secs) row.skip = P.hours === "jira" ? "no time logged in Jira" : "0 hours";
-      else if (secs > 24 * 3600) row.skip = "more than 24h";
-      else row.todo = { secs, desc: jd.desc || "Development" };
-    }
-    row.status = row.todo ? "ready" : "nothing";
-    return row;
-  });
+  if (!att && !MY.prefs.proj) return toast("Choose a project");
+  if (att && !MY.prefs.reason) MY.prefs.reason = $("#myReason")?.value || "";
+  const dates = [...sel].sort();
+  myModal({ title: att ? "🕘 Past attendance" : "📝 Billable timesheet", loading: "Checking Mynd and Jira for the selected days…" });
+  try { await myReadDays(dates); } catch (e) { return myModal({ title: "Mynd", error: e.message }); }
+  MY.plan = { kind: att ? "att" : "ts", rows: dates.map((d) => (att ? myAttRow(d) : myTsRow(d))), weeks: [] };
   myPlanDraw();
 }
-function myPlanDraw() {
-  const out = $("#myPlan"); if (!out || !MY.plan) return;
-  const att = MY.planMode === "att", P = MY.prefs, ready = MY.plan.filter((r) => r.status === "ready"), tot = ready.reduce((a, r) => a + (r.todo?.secs || 0), 0);
-  const acts = MY.meta.acts, ag = MY.meta.accts[P.act], projs = Object.entries(MY.meta.projs).find(([k]) => k.startsWith(`${P.act}|${P.acc}|`))?.[1];
-  const label = att ? `${myAmPm(P.inT)} – ${myAmPm(P.outT)} · reason “${P.reason}”` : `${myNameOf(acts, P.act)} · ${myNameOf(ag?.accounts, P.acc)} · ${myNameOf(projs, P.proj)} · ${myNameOf(ag?.groups, P.grp)} / ${myNameOf(MY.meta.subs[P.grp], P.sub)}`;
-  const done = MY.plan.some((r) => r.proof || r.error);
-  out.innerHTML = `<div class="card my-plan"><div class="row-actions" style="margin:0 0 8px"><h4 style="margin:0">${att ? "🕘 Past attendance" : "📝 Timesheet"} — ${done ? "result" : "preview"}</h4>
-      <span class="muted tiny">${ready.length} day${ready.length === 1 ? "" : "s"} to send${att ? "" : ` · ${fmtH(tot)}`} · ${esc(label)}</span><span class="grow"></span>
-      ${ready.length && !MY.busy ? `<button class="primary" data-myact="apply" style="width:auto;margin:0">Apply ${ready.length} day${ready.length === 1 ? "" : "s"} to Mynd</button>` : MY.busy ? '<span class="spin"></span>' : ""}</div>
-    <table class="gl-tbl my-pt"><tr><th>Day</th><th>Mynd</th><th>Jira work that day</th><th>${att ? "Request" : "Timesheet entry"}</th><th>Proof from Mynd</th></tr>${MY.plan.map((r, k) => `<tr class="${r.status}">
-      <td class="nowrap"><b>${esc(prettyDate(r.iso))}</b><small class="muted">${DOW[(myD(r.iso).getDay() + 6) % 7]}</small></td>
-      <td class="tiny">${esc(r.i.status || MYDT[r.i.type] || "")}${r.i.inT ? `<small>in ${esc(r.i.inT)}</small>` : ""}${r.i.mins ? `<small>🗒 ${fmtH(r.i.mins * 60)}</small>` : ""}</td>
-      <td class="tiny my-jw">${r.jd.items.length ? r.jd.items.slice(0, 4).map((x) => `<div><b>${esc(x.key)}</b> ${esc(secsToDur(x.secs))} <span class="muted">${esc(x.summary.slice(0, 60))}</span></div>`).join("") : '<span class="muted">no Jira worklog</span>'}</td>
-      <td class="tiny">${r.todo ? (att ? `<span class="eff high">request</span> ${esc(r.todo.text)}<small>${esc(r.todo.reason)}${r.todo.remarks ? " · " + esc(r.todo.remarks) : ""}</small>`
-        : `<span class="eff good">${esc(myHM(r.todo.secs))}h</span>${r.proof ? `<small>${esc(r.todo.desc)}</small>` : `<textarea class="my-desc" data-myk="${k}" rows="2">${esc(r.todo.desc)}</textarea>`}`) : `<span class="muted">skip — ${esc(r.skip)}</span>`}</td>
-      <td class="tiny">${r.proof ? `<span class="st-success">✓ ${r.proof}</span>` : r.error ? `<span class="st-failed">✕ ${esc(r.error)}</span>` : r.running ? '<span class="spin"></span> sending…' : r.status === "ready" ? '<span class="muted">not sent yet</span>' : ""}</td></tr>`).join("")}</table>
-    ${done ? '<p class="muted tiny" style="margin:8px 0 0">“Proof” is read back from Mynd after sending (request number / timesheet entry id) — not just the answer to the click.</p>' : ""}</div>`;
-  out.querySelectorAll(".my-desc").forEach((t) => t.addEventListener("input", () => { MY.plan[+t.dataset.myk].todo.desc = t.value; }));
+/** ⚡ Sync with Jira: every day of the chosen period, both attendance and timesheet, plus weeks ready to submit. */
+async function mySync() {
+  const P = MY.prefs;
+  if (!P.proj) { MY.mode = "ts"; myRender(); return toast("Choose the project for your timesheet once, then press Sync again"); }
+  const per = P.syncPeriod || "month", today = todayStr();
+  let from, to;
+  if (per === "week") { from = myMon(today); to = today; }
+  else if (per === "last") { const d = new Date(MY.y, MY.m - 1, 1); from = ymdOf(d); to = ymdOf(new Date(d.getFullYear(), d.getMonth() + 1, 0)); }
+  else { from = ymd(MY.y, MY.m, 1); to = [ymd(MY.y, MY.m, new Date(MY.y, MY.m + 1, 0).getDate()), today].sort()[0]; }
+  const dates = []; for (let d = from; d <= to; d = ymdOf(addDays(myD(d), 1))) dates.push(d);
+  myModal({ title: "⚡ Sync Mynd with Jira", loading: `Comparing ${prettyDate(from)} – ${prettyDate(to)} in Mynd and Jira…` });
+  try { await myReadDays(dates); } catch (e) { return myModal({ title: "Sync", error: e.message }); }
+  const rows = [], mis = [];
+  for (const iso of dates) {
+    const i = myDayInfo(iso);
+    if (P.syncAtt !== false) { const a = myAttRow(iso); if (a.todo) rows.push(a); }
+    const t = myTsRow(iso, "jira"); if (t.todo) rows.push(t);
+    const j = myJiraDay(iso).secs;
+    if (i.ents.length && j && Math.abs(i.mins * 60 - j) >= 900) mis.push({ iso, mynd: i.mins * 60, jira: j });
+  }
+  // weeks that will be complete: every past working day has an entry (now or after this sync)
+  const weeks = [...new Set(dates.map(myMon))].filter((mo) => mo >= from).filter((mo) => ymdOf(addDays(myD(mo), 6)) < today || myMon(today) === mo && [0, 5, 6].includes(new Date().getDay())).map((mo) => {
+    const w = MY.weeks?.find((x) => x.start === mo), st = w?.status || "not started";
+    if (w && !/draft|saved|new/i.test(st)) return null;
+    const work = [0, 1, 2, 3, 4, 5, 6].map((k) => ymdOf(addDays(myD(mo), k))).filter((d) => d <= today && !myOff(myDayInfo(d)) && !myDayInfo(d).leave);
+    const missing = work.filter((d) => !myDayInfo(d).ents.length && !rows.some((r) => r.kind === "ts" && r.iso === d));
+    return { monday: mo, status: st, week: isoWeek(mo), missing, on: !missing.length };
+  }).filter(Boolean);
+  MY.plan = { kind: "sync", from, to, rows, mis, weeks };
+  myPlanDraw();
 }
 
-// ================= apply =================
+// ================= the popup =================
+function myModal({ title, loading, error }) {
+  openModal(`<div class="my-modal"><div class="my-mh"><h3>${esc(title)}</h3><span class="grow"></span><button class="small ghost" data-myact="close">✕</button></div>
+    ${loading ? `<p class="muted"><span class="spin"></span> ${esc(loading)}</p>` : ""}${error ? `<div class="warnbox">⚠ ${esc(error)}</div>` : ""}</div>`);
+}
+function myPlanDraw() {
+  const pl = MY.plan; if (!pl) return;
+  const P = MY.prefs, acts = MY.meta.acts, ag = MY.meta.accts[P.act], projs = Object.entries(MY.meta.projs).find(([k]) => k.startsWith(`${P.act}|${P.acc}|`))?.[1];
+  const tsLabel = `${myNameOf(acts, P.act)} · ${myNameOf(ag?.accounts, P.acc)} · ${myNameOf(projs, P.proj) || "project not loaded"} · ${myNameOf(ag?.groups, P.grp)} / ${myNameOf(MY.meta.subs[P.grp], P.sub)}`;
+  const attLabel = `${myAmPm(P.inT)} – ${myAmPm(P.outT)} · “${P.reason}”${P.remarks ? " · " + P.remarks : ""}`;
+  const rows = pl.rows, ready = rows.filter((r) => r.todo && r.on !== false && !r.proof && !r.error);
+  const nAtt = rows.filter((r) => r.kind === "att" && r.todo).length, nTs = rows.filter((r) => r.kind === "ts" && r.todo).length, tsH = rows.filter((r) => r.kind === "ts" && r.todo).reduce((a, r) => a + r.todo.secs, 0);
+  const sent = rows.some((r) => r.proof || r.error), step = pl.step || (sent ? "result" : "preview");
+  const title = pl.kind === "sync" ? `⚡ Sync Mynd with Jira <small class="muted">${esc(prettyDate(pl.from))} – ${esc(prettyDate(pl.to))}</small>` : pl.kind === "att" ? "🕘 Past attendance" : "📝 Billable timesheet";
+  const row = (r, k) => `<tr class="${r.proof ? "done" : r.error ? "failed" : r.todo ? (r.on === false ? "off" : "ready") : "nothing"}">
+      <td>${r.todo && !sent ? `<input type="checkbox" data-myon="${k}" ${r.on === false ? "" : "checked"}>` : ""}</td>
+      <td class="nowrap"><b>${esc(prettyDate(r.iso))}</b><small class="muted">${DOW[(myD(r.iso).getDay() + 6) % 7]}</small></td>
+      <td>${r.kind === "att" ? '<span class="my-k att">🕘 attendance</span>' : '<span class="my-k ts">📝 timesheet</span>'}</td>
+      <td class="tiny">${esc(r.i.status || MYDT[r.i.type] || "")}${r.i.inT ? `<small>in ${esc(r.i.inT)}</small>` : ""}${r.i.mins ? `<small>🗒 ${fmtH(r.i.mins * 60)}</small>` : ""}</td>
+      <td class="tiny my-jw">${r.jd.items.length ? r.jd.items.slice(0, 3).map((x) => `<div><b>${esc(x.key)}</b> ${esc(secsToDur(x.secs))} <span class="muted">${esc(x.summary.slice(0, 50))}</span></div>`).join("") : '<span class="muted">no Jira worklog</span>'}</td>
+      <td class="tiny">${!r.todo ? `<span class="muted">skip — ${esc(r.skip)}</span>` : r.kind === "att" ? `${esc(r.todo.text)}<small>${esc(r.todo.reason)}</small>`
+        : `<b>${esc(myHM(r.todo.secs))}h</b>${sent ? `<small>${esc(r.todo.desc)}</small>` : `<textarea class="my-desc" data-myk="${k}" rows="2">${esc(r.todo.desc)}</textarea>`}`}</td>
+      <td class="tiny">${r.proof ? `<span class="st-success">✓ ${r.proof}</span>` : r.error ? `<span class="st-failed">✕ ${esc(r.error)}</span>` : r.running ? '<span class="spin"></span> sending…' : r.todo ? (r.on === false ? '<span class="muted">left out</span>' : '<span class="muted">not sent yet</span>') : ""}</td></tr>`;
+  const weeksHtml = pl.weeks?.length ? `<h4>📤 Final submission</h4><p class="muted tiny" style="margin:0 0 6px">Submitted weeks go to your manager and cannot be changed in Mynd any more.</p>
+    <table class="gl-tbl my-pt">${pl.weeks.map((w, k) => `<tr class="${w.proof ? "done" : w.error ? "failed" : ""}"><td>${!w.proof && !w.missing.length && step !== "done" ? `<input type="checkbox" data-mywk="${k}" ${w.on ? "checked" : ""}>` : ""}</td>
+      <td><b>Week ${w.week}</b><small class="muted">${esc(prettyDate(w.monday))} – ${esc(prettyDate(ymdOf(addDays(myD(w.monday), 6))))}</small></td><td class="tiny">${esc(w.status)}</td>
+      <td class="tiny">${w.missing.length ? `<span class="muted">not complete — no entry for ${w.missing.map((d) => esc(prettyDate(d).slice(0, 6))).join(", ")}</span>` : "all working days filled"}</td>
+      <td class="tiny">${w.proof ? `<span class="st-success">✓ ${w.proof}</span>` : w.error ? `<span class="st-failed">✕ ${esc(w.error)}</span>` : w.running ? '<span class="spin"></span> submitting…' : ""}</td></tr>`).join("")}</table>` : "";
+  const misHtml = pl.mis?.length ? `<details class="my-mis"><summary>⚖ ${pl.mis.length} day${pl.mis.length === 1 ? "" : "s"} where Mynd and Jira hours differ</summary><table class="gl-tbl">${pl.mis.map((m) => `<tr><td>${esc(prettyDate(m.iso))}</td><td>Mynd ${fmtH(m.mynd)}</td><td>Jira ${fmtH(m.jira)}</td><td class="muted tiny">already in Mynd — change it there if needed</td></tr>`).join("")}</table></details>` : "";
+  const okN = rows.filter((r) => r.proof).length, badN = rows.filter((r) => r.error).length;
+  const foot = step === "preview" ? `<span class="muted tiny">Nothing has been sent yet.</span><span class="grow"></span><button data-myact="close">Cancel</button>
+      <button class="primary" data-myact="apply" style="width:auto;margin:0" ${ready.length ? "" : "disabled"}>Apply ${ready.length} to Mynd</button>`
+    : step === "running" ? '<span class="spin"></span><span class="muted tiny">Sending to Mynd — keep the Mynd tab open…</span><span class="grow"></span>'
+    : step === "submit" ? `<span class="tiny">${okN} sent${badN ? `, <span class="st-failed">${badN} failed</span>` : ""}. <b>Submit the completed weeks for approval?</b></span><span class="grow"></span><button data-myact="close">Not now</button>
+      <button class="primary" data-myact="submitweeks" style="width:auto;margin:0">📤 Submit ${pl.weeks.filter((w) => w.on && !w.missing.length && !w.proof).length} week(s)</button>`
+    : `<span class="tiny">${okN} done${badN ? `, <span class="st-failed">${badN} failed — reasons in the table</span>` : ""}. Every ✓ was read back from Mynd.</span><span class="grow"></span><button class="primary" data-myact="close" style="width:auto;margin:0">Close</button>`;
+  const head = pl.kind === "sync" ? `<div class="my-sum"><div><b>${nAtt}</b><span>🕘 attendance requests</span></div><div><b>${nTs}</b><span>📝 timesheet days · ${fmtH(tsH)}</span></div><div><b>${pl.mis?.length || 0}</b><span>⚖ hours differ</span></div><div><b>${pl.weeks?.filter((w) => !w.missing.length).length || 0}</b><span>📤 weeks to submit</span></div></div>` : "";
+  const box = document.querySelector("#modalBox .my-modal") ? $("#modalBox") : null;
+  const html = `<div class="my-modal"><div class="my-mh"><h3>${title}</h3><span class="grow"></span>${step === "running" ? "" : '<button class="small ghost" data-myact="close">✕</button>'}</div>
+    ${head}<div class="my-set tiny">${nTs || pl.kind === "ts" ? `<div>📝 <b>Timesheet:</b> ${esc(tsLabel)} · hours from ${pl.kind === "sync" ? "Jira" : esc(P.hours)}</div>` : ""}${nAtt || pl.kind === "att" ? `<div>🕘 <b>Attendance:</b> ${esc(attLabel)}</div>` : ""}
+      ${step === "preview" ? '<button class="small ghost" data-myact="close">change settings</button>' : ""}</div>
+    ${rows.length ? `<div class="my-tw"><table class="gl-tbl my-pt"><tr><th></th><th>Day</th><th>What</th><th>Mynd now</th><th>Jira work</th><th>Will send</th><th>Proof from Mynd</th></tr>${rows.map(row).join("")}</table></div>`
+      : `<div class="my-ok">✅ Mynd already matches Jira for this period${pl.kind === "sync" ? " — nothing to send" : ""}.</div>`}
+    ${misHtml}${weeksHtml}<div class="my-foot">${foot}</div></div>`;
+  if (box) box.innerHTML = html; else openModal(html);
+  $("#modalBox").querySelectorAll(".my-desc").forEach((t) => t.addEventListener("input", () => { pl.rows[+t.dataset.myk].todo.desc = t.value; }));
+}
 async function myApply() {
-  const P = MY.prefs, att = MY.planMode === "att", todo = MY.plan.filter((r) => r.status === "ready");
+  const pl = MY.plan, todo = pl.rows.filter((r) => r.todo && r.on !== false && !r.proof);
   if (!todo.length || MY.busy) return;
-  if (!await uiConfirm(att ? `Send ${todo.length} past-attendance request${todo.length === 1 ? "" : "s"} to Mynd?\n\nReason: ${P.reason}\nThey go to ${MY.approver || "your manager"} for approval.` : `Save ${todo.length} timesheet entr${todo.length === 1 ? "y" : "ies"} in Mynd?\n\nThe week still needs Submit afterwards.`, { title: att ? "Apply past attendance" : "Apply timesheet", ok: "Apply", danger: false })) return;
-  if (att && MY.oldAgent) return toast("Update the JiraTime Mynd Agent bookmark first (see the yellow box)");
-  MY.busy = true; myPlanDraw();
-  const uidv = await myWho().catch((e) => { toast(e.message); return ""; }); if (!uidv) { MY.busy = false; return myPlanDraw(); }
-  const act = MY.meta.acts?.find((a) => a.id === P.act);
-  for (const r of todo) {
+  const nAtt = todo.filter((r) => r.kind === "att").length, nTs = todo.length - nAtt;
+  if (!await uiConfirm(`Send to Mynd now?\n\n${nTs ? `📝 ${nTs} timesheet entr${nTs === 1 ? "y" : "ies"}\n` : ""}${nAtt ? `🕘 ${nAtt} past-attendance request${nAtt === 1 ? "" : "s"} (to ${MY.approver || "your manager"} for approval)` : ""}`, { title: "Final check", ok: "Send to Mynd", danger: false })) return;
+  MY.busy = true; pl.step = "running"; myPlanDraw();
+  const uidv = await myWho().catch((e) => { toast(e.message); return ""; });
+  if (uidv) for (const r of todo) {
     r.running = true; myPlanDraw();
-    try {
-      if (att) {
-        const [ih, im] = P.inT.split(":").map(Number), [oh, om] = P.outT.split(":").map(Number);
-        const res = await myCall({ type: "MY_PASTFORM", data: { date: mySlash(r.iso), inH: ih % 12 || 12, inM: im, inAP: ih >= 12 ? "pm" : "am", outH: oh % 12 || 12, outM: om, outAP: oh >= 12 ? "pm" : "am", reason: P.reason, remarks: P.remarks || "" } }, 90000);
-        if (!res?.ok) throw new Error(res?.error || "Mynd form failed");
-        const bad = (res.alerts || []).find((m) => !/success|submitted|saved|sent/i.test(m));
-        await sleep(1200); await myLoadRequests();
-        const q = MY.requests.find((x) => /OD_PA|Past/i.test(x.type) && x.from === r.iso && !/reject|cancel/i.test(x.status));
-        if (!q) throw new Error(bad ? `Mynd said: ${bad}` : "Submitted, but the request does not appear in My requests — check Mynd");
-        r.proof = `request #${esc(q.id)} · ${esc(q.status)} · ${esc(q.approver || "")}`;
-      } else {
-        const mon = myMon(r.iso), sun = ymdOf(addDays(myD(mon), 6));
-        const x = myXml(await myPost("timesheet.TimeSheetAjaxS", { mode: "insertTimesheetRecord", ts_user_id: uidv, tsd_date: myDMY(r.iso), ts_start_date: mon, ts_end_date: myLoose(sun), ts_week_no: isoWeek(mon), tsd_time: myHM(r.todo.secs), tsd_bill_time: "",
-          tsd_act_type_id: act.id, tsd_acct_id: P.acc, tsd_proj_id: P.proj, tsd_mile_id: 0, tsd_agrp_id: P.grp, tsd_asgrp_id: P.sub, tsd_desc: r.todo.desc.slice(0, 950), acc_mgr_id: 0, proj_mgr_id: 0, tsd_bill_flag: 0, act_tsk_id_str_arr: "" }));
-        const tid = xv(x.documentElement, "timesheet_id"); if (!tid || tid === "0") throw new Error(x.documentElement?.textContent.trim().slice(0, 160) || "Mynd did not save the entry");
-        await myLoadWeeks().catch(() => {});
-        const w = await myLoadWeek(mon, true), e = w.entries.find((y) => y.id === tid) || w.entries.find((y) => y.date === r.iso);
-        if (!e) throw new Error(`Mynd answered entry ${tid}, but it is not in the week when read back`);
-        r.proof = `entry #${esc(e.id)} · ${fmtH(e.mins * 60)} · ${esc(e.project || "")} · week ${isoWeek(mon)} ${esc(MY.weeks?.find((y) => y.start === mon)?.status || "")}`;
-      }
-      r.status = "done";
-    } catch (e) { r.error = e.message; r.status = "failed"; }
+    try { r.proof = r.kind === "att" ? await mySendAtt(r.iso, uidv) : await mySendTs(r.iso, r.todo.secs, r.todo.desc, uidv); }
+    catch (e) { r.error = e.message; }
     r.running = false; myPlanDraw();
   }
   MY.busy = false; MY.wk = {}; MY.cal = {};
-  for (const r of todo) if (r.status === "done") mySel().delete(r.iso);
+  for (const r of todo) if (r.proof) (r.kind === "att" ? MY.selAtt : MY.selTs).delete(r.iso);
   await Promise.all([myLoadWeeks(), myLoadRequests()]).catch(() => {});
-  const keep = MY.plan, mode = MY.planMode; myRender(); MY.plan = keep; MY.planMode = mode; myPlanDraw();
-  const ok = todo.filter((r) => r.status === "done").length;
-  toast(`Mynd: ${ok} of ${todo.length} done${ok < todo.length ? " — see the reasons in the table" : ""}${!att && ok ? ". Press Submit next to the week when it is complete." : ""}`);
+  if (pl.weeks?.length) {      // re-check which weeks are complete now
+    await pool(pl.weeks.map((w) => w.monday), 2, (mo) => myLoadWeek(mo, true).catch(() => null));
+    for (const w of pl.weeks) { w.missing = w.missing.filter((d) => !myDayInfo(d).ents.length); w.on = !w.missing.length; w.status = MY.weeks?.find((x) => x.start === w.monday)?.status || w.status; }
+  }
+  pl.step = pl.weeks?.some((w) => !w.missing.length && !w.proof) ? "submit" : "done";
+  myPlanDraw(); myRefreshPage();
+}
+async function mySubmitWeeks() {
+  const pl = MY.plan, list = pl.weeks.filter((w) => w.on && !w.missing.length && !w.proof); if (!list.length) return;
+  if (!await uiConfirm(`Submit ${list.length} week${list.length === 1 ? "" : "s"} for approval?\n\n${list.map((w) => `Week ${w.week} (${prettyDate(w.monday)})`).join("\n")}\n\nAfter submitting they cannot be changed in Mynd.`, { title: "Final submission", ok: "Submit", danger: false })) return;
+  pl.step = "running"; myPlanDraw();
+  for (const w of list) { w.running = true; myPlanDraw(); try { w.proof = await mySendSubmit(w.monday); } catch (e) { w.error = e.message; } w.running = false; myPlanDraw(); }
+  pl.step = "done"; myPlanDraw(); myRefreshPage();
 }
 async function mySubmitWeek(monday) {
   const w = MY.weeks?.find((x) => x.start === monday);
-  if (!await uiConfirm(`Submit the timesheet of week ${w?.week || isoWeek(monday)} (${prettyDate(monday)} – ${prettyDate(ymdOf(addDays(myD(monday), 6)))}, ${w?.hours ?? "?"}h) for approval?\n\nAfter submitting it can no longer be changed in Mynd.`, { title: "Submit week", ok: "Submit", danger: false })) return;
-  if (MY.oldAgent) return toast("Update the JiraTime Mynd Agent bookmark first (see the yellow box)");
-  toast("Submitting in Mynd…");
+  MY.plan = { kind: "ts", rows: [], weeks: [{ monday, week: w?.week || isoWeek(monday), status: w?.status || "", missing: [], on: true }], step: "submit" };
+  myPlanDraw();
+}
+function myRefreshPage() { if (document.querySelector('.nav.active')?.dataset.view === "mynd") myRender(); }
+
+// ================= history tab =================
+function myHistHtml() {
+  const l = myHist.get(), ico = { att: "🕘", ts: "📝", submit: "📤" }, nm = { att: "Past attendance", ts: "Timesheet entry", submit: "Week submitted" };
+  return `<div class="card"><div class="row-actions" style="margin:0 0 8px"><h4 style="margin:0">🗂 History — everything JiraTime sent to Mynd</h4><span class="grow"></span>
+      <button class="small" data-myact="histrefresh">⟳ Check status in Mynd</button><button class="small ghost" data-myact="histcsv">⬇ CSV</button></div>
+    <table class="gl-tbl my-ht"><tr><th>When</th><th>What</th><th>Day</th><th>Details</th><th>Mynd proof</th><th>Status now</th><th></th></tr>${l.map((h) => `<tr>
+      <td class="muted tiny nowrap">${esc(fmtDateTime(h.at))}</td><td class="nowrap">${ico[h.kind] || ""} ${nm[h.kind] || h.kind}</td><td class="nowrap">${esc(prettyDate(h.date))}</td>
+      <td class="tiny">${h.mins ? `<b>${fmtH(h.mins * 60)}</b> · ${esc(h.project || "")}<small class="muted">${esc(h.detail || "")}</small>` : esc(h.detail || "")}</td>
+      <td class="tiny nowrap">#${esc(h.ref || "")}</td>
+      <td><span class="eff ${/approv/i.test(h.status) && !/pending/i.test(h.status) ? "good" : /reject|gone|deleted/i.test(h.status) ? "low" : /draft/i.test(h.status) ? "over" : "noest"}">${esc(h.status || "")}</span>${h.checked ? `<small class="muted">checked ${esc(agoText(Date.parse(h.checked)))}</small>` : ""}</td>
+      <td class="nowrap">${h.kind === "ts" && /draft|saved|new/i.test(h.status) ? `<button class="small" data-myact="modify:${esc(h.id)}" title="Change hours / description before you submit">✎ Modify</button> <button class="small ghost danger" data-myact="undo:${esc(h.id)}" title="Remove this entry before you submit">↶ Undo</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="7" class="muted">Nothing sent yet.</td></tr>'}</table>
+    <p class="muted tiny" style="margin:8px 0 0">Modify and Undo are possible while a week is still a draft (not submitted). Submitted or approved weeks can only be changed by your manager in Mynd.</p></div>`;
+}
+async function myHistRefresh() {
+  toast("Checking in Mynd…");
   try {
-    const r = await myCall({ type: "MY_SUBMITWEEK", monday }, 120000);
-    if (!r?.ok) throw new Error(r?.error || "Submit failed");
-    await sleep(1500); await myLoadWeeks();
-    const now = MY.weeks.find((x) => x.start === monday);
-    if (now && /draft|saved|new/i.test(now.status)) throw new Error(`Mynd still shows the week as ${now.status}${r.alerts?.length ? ` — Mynd said: ${r.alerts.join(" / ")}` : ""}`);
-    toast(`✓ Week submitted — Mynd now shows: ${now?.status || "submitted"}`);
-  } catch (e) { await uiDialog({ title: "Week not submitted", message: e.message + "\n\nYou can still use “Open in Mynd” and press Submit there.", cancel: "", ok: "OK" }); }
-  myRender();
+    await Promise.all([myLoadWeeks(), myLoadRequests()]);
+    const l = myHist.get();
+    await pool([...new Set(l.filter((h) => h.kind === "ts").map((h) => h.week))], 2, (mo) => myLoadWeek(mo, true).catch(() => null));
+    for (const h of l) {
+      if (h.kind === "att") { const q = MY.requests.find((x) => x.id === h.ref); h.status = q ? q.status : "not in My requests"; }
+      else if (h.kind === "ts") { const e = MY.wk[h.week]?.entries.find((x) => x.id === h.ref); const w = MY.weeks.find((x) => x.start === h.week); h.status = !e ? "gone from Mynd" : w?.status || "Draft"; if (e) h.mins = e.mins; }
+      else if (h.kind === "submit") { const w = MY.weeks.find((x) => x.start === h.date); h.status = w?.status || h.status; }
+      h.checked = new Date().toISOString();
+    }
+    myHist.set(l); myRender();
+  } catch (e) { toast(e.message); }
+}
+async function myHistChange(act, id) {
+  const h = myHist.get().find((x) => x.id === id); if (!h) return;
+  const ok = await uiConfirm(`${act === "undo" ? "Remove" : "Change"} the ${fmtH(h.mins * 60)} entry of ${prettyDate(h.date)}?\n\nJiraTime opens this week in your Mynd tab; ${act === "undo" ? "delete the entry there" : "edit hours / description there"} and come back — the History is checked again automatically.`, { title: act === "undo" ? "Undo timesheet entry" : "Modify timesheet entry", ok: "Open in Mynd", danger: false });
+  if (!ok) return;
+  const r = await myCall({ type: "MY_GOTO", path: "/asperm/servlet/ggs.erm.servlet.timesheet.TimeSheetS?mode=createTimesheet" }).catch((e) => ({ ok: false, error: e.message }));
+  if (!r?.ok) return toast(r?.error || "Could not open the week");
+  MYA.win?.focus();
+  const back = () => { if (!document.hidden) { document.removeEventListener("visibilitychange", back); setTimeout(myHistRefresh, 800); } };
+  document.addEventListener("visibilitychange", back);
 }
 
 (function myInit() {
@@ -464,7 +595,11 @@ async function mySubmitWeek(monday) {
     const b = e.target.closest("[data-myact]"); if (!b) return;
     const [a, arg] = b.dataset.myact.split(/:(.*)/s);
     if (a === "prev" || a === "next") { const t = new Date(MY.y, MY.m + (a === "next" ? 1 : -1), 1); MY.y = t.getFullYear(); MY.m = t.getMonth(); myCalDraw(); myMonthData().then(myCalDraw); }
-    else if (a === "mode") { MY.mode = arg; MY.plan = null; myRender(); }
+    else if (a === "mode") { MY.mode = arg; myRender(); }
+    else if (a === "sync") mySync();
+    else if (a === "histrefresh") myHistRefresh();
+    else if (a === "histcsv") download(`mynd-history-${todayStr()}.csv`, csv([["sent at", "what", "day", "minutes", "project", "details", "mynd ref", "status"], ...myHist.get().map((h) => [h.at, h.kind, h.date, h.mins || "", h.project || "", h.detail || "", h.ref || "", h.status || ""])]));
+    else if (a === "modify" || a === "undo") myHistChange(a, arg);
     else if (a === "selnone") { mySel().clear(); myCalDraw(); }
     else if (a === "selauto") {
       const n = new Date(MY.y, MY.m + 1, 0).getDate(), sel = mySel(); let added = 0;
@@ -477,6 +612,17 @@ async function mySubmitWeek(monday) {
     else if (a === "preview") myPreview();
     else if (a === "apply") myApply();
     else if (a === "openweek") { const r = await myCall({ type: "MY_GOTO", path: "/asperm/servlet/ggs.erm.servlet.timesheet.TimeSheetS?mode=createTimesheet" }).catch((err) => ({ ok: false, error: err.message })); if (r?.ok) { MYA.win?.focus(); toast(`Opened the timesheet in the Mynd tab — go to the week of ${prettyDate(arg)} and press Submit there`); } else toast(r?.error || "Could not open"); }
+  });
+  // the preview popup
+  $("#modalBox").addEventListener("click", (e) => {
+    if (!e.target.closest(".my-modal")) return;
+    const b = e.target.closest("[data-myact]");
+    if (b) { e.stopPropagation(); const a = b.dataset.myact; if (a === "close") { if (!MY.busy) { closeModal(); myRefreshPage(); } } else if (a === "apply") myApply(); else if (a === "submitweeks") mySubmitWeeks(); return; }
+  });
+  $("#modalBox").addEventListener("change", (e) => {
+    if (!MY.plan || !e.target.closest(".my-modal")) return;
+    const on = e.target.closest("[data-myon]"); if (on) { MY.plan.rows[+on.dataset.myon].on = on.checked; myPlanDraw(); }
+    const wk = e.target.closest("[data-mywk]"); if (wk) { MY.plan.weeks[+wk.dataset.mywk].on = wk.checked; myPlanDraw(); }
   });
   $("#myOpen").onclick = () => {
     if (MYA.ready && MYA.win && !MYA.win.closed) { MYA.win.focus(); toast("Already connected — switched to the Mynd tab"); return; }

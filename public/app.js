@@ -67,6 +67,45 @@ function uiDialog({ title = "", message = "", input = null, value = "", placehol
 const uiConfirm = (message, opts = {}) => uiDialog({ title: opts.title || "Please confirm", message, ok: opts.ok || "Yes, continue", danger: opts.danger ?? /delete|discard|drop|remove|reset|abort|close|revoke|clear|overwrite|replace|lost/i.test(message), cancel: opts.cancel ?? "Cancel" });
 const uiPrompt = (message, value = "", opts = {}) => uiDialog({ title: opts.title || "", message, input: true, value, placeholder: opts.placeholder || "", ok: opts.ok || "OK", match: opts.match || "" });
 
+// ================= Jira status change (used by Issue fields and AI efficiency) =================
+const JT_CAT = { new: "todo", indeterminate: "prog", done: "done" };
+/** Status chip that opens the workflow menu: <button data-jst="KEY" ...>. */
+const jtStatusChip = (key, name, cat) => `<button type="button" class="jst ${JT_CAT[cat] || ""}" data-jst="${esc(key)}" title="Change the status of ${esc(key)}">${esc(name || "—")} <span>▾</span></button>`;
+/** Menu of the transitions Jira allows from the current status. Resolves with the new status { name, cat } or null. */
+async function jtStatusMenu(anchor, key) {
+  document.getElementById("jstMenu")?.remove();
+  const m = document.createElement("div"); m.id = "jstMenu"; m.className = "jst-menu"; m.innerHTML = '<div class="muted tiny" style="padding:8px 10px"><span class="spin"></span> loading workflow…</div>';
+  document.body.appendChild(m);
+  const place = () => { const r = anchor.getBoundingClientRect(); m.style.top = Math.min(window.innerHeight - m.offsetHeight - 8, r.bottom + 4) + "px"; m.style.left = Math.min(window.innerWidth - m.offsetWidth - 8, r.left) + "px"; };
+  place();
+  return new Promise(async (resolve) => {
+    const close = (v) => { m.remove(); document.removeEventListener("mousedown", out, true); document.removeEventListener("keydown", esc_, true); resolve(v); };
+    const out = (e) => { if (!m.contains(e.target)) close(null); };
+    const esc_ = (e) => { if (e.key === "Escape") close(null); };
+    setTimeout(() => { document.addEventListener("mousedown", out, true); document.addEventListener("keydown", esc_, true); }, 0);
+    let list;
+    try { list = (await jira(`/rest/api/3/issue/${encodeURIComponent(key)}/transitions?expand=transitions.fields`)).transitions || []; }
+    catch (e) { m.innerHTML = `<div class="st-failed tiny" style="padding:8px 10px">${esc(e.message)}</div>`; return; }
+    if (!list.length) { m.innerHTML = '<div class="muted tiny" style="padding:8px 10px">No status change is allowed for you from here.</div>'; place(); return; }
+    const need = (t) => Object.entries(t.fields || {}).filter(([, f]) => f.required && !f.hasDefaultValue).map(([, f]) => f.name);
+    m.innerHTML = `<div class="jst-h">Move <b>${esc(key)}</b> to</div>` + list.map((t, k) => { const n = need(t);
+      return `<button type="button" class="jst-o" data-k="${k}" ${n.length ? `title="Jira asks for: ${esc(n.join(", "))}"` : ""}><span class="jst ${JT_CAT[t.to?.statusCategory?.key] || ""}">${esc(t.to?.name || t.name)}</span>${t.name !== t.to?.name ? `<small class="muted">${esc(t.name)}</small>` : ""}${n.length ? '<small class="st-failed">needs fields</small>' : ""}</button>`; }).join("");
+    place();
+    m.onclick = async (e) => {
+      const b = e.target.closest(".jst-o"); if (!b) return;
+      const t = list[+b.dataset.k], n = need(t);
+      if (n.length) { const base = creds.get()?.base; toast(`Jira needs ${n.join(", ")} for this step — opening the issue in Jira`); if (base) window.open(`${base}/browse/${key}`, "_blank", "noopener,noreferrer"); return close(null); }
+      m.innerHTML = `<div class="muted tiny" style="padding:8px 10px"><span class="spin"></span> moving to ${esc(t.to?.name || t.name)}…</div>`;
+      try {
+        await jira(`/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { method: "POST", body: JSON.stringify({ transition: { id: t.id } }) });
+        const now = await jira(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=status`);          // proof: read the status back
+        const st = { name: now.fields?.status?.name || t.to?.name, cat: now.fields?.status?.statusCategory?.key || t.to?.statusCategory?.key };
+        toast(`${key} is now “${st.name}”`); JT.emit("issue", { key }); close(st);
+      } catch (err) { m.innerHTML = `<div class="st-failed tiny" style="padding:8px 10px">${esc(err.message)}</div>`; }
+    };
+  });
+}
+
 // ================= small event bus (lets the add-on modules react) =================
 const JT = {
   ready: false,

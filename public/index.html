@@ -432,6 +432,7 @@
       <div class="card" id="h-fields">
         <h3>8 · Issue fields</h3>
         <ul>
+          <li><b>Status:</b> click the status chip next to the issue (also in the AI efficiency table) to move it — e.g. To Fix → Dev in Progress → In UAT → Closed. Only the steps your Jira workflow allows are offered; steps that need extra fields open the issue in Jira.</li>
           <li>Search an issue and edit <b>Original estimate</b> (e.g. <code>1w 2d 4h</code>), <b>Actual Dev Start/End Date</b>, <b>AI Used / AI Tool Used / AI Time Saved</b> and any other editable field. Fields that already have a value are shown automatically.</li>
           <li><b>📅 Dev dates from my worklogs</b> sets Actual Dev Start/End to your first and last worklog on the issue.</li>
           <li><b>Presets</b> save a set of values (e.g. “AI used – Kiro”) to apply in one click; <b>Apply to other issues…</b> copies your changes to other issues.</li>
@@ -494,7 +495,8 @@
           <li><b>Timesheet:</b> choose Activity, Account, Project (searchable), Activity group and Sub group once — JiraTime remembers them. Hours = Jira hours of that day, a fixed number, or the shift hours. The description is built from your Jira worklogs (issue key, summary, your comments) and can be edited per day in the preview.</li>
           <li><b>Attendance:</b> for absent working days in the past, a past-attendance request with your in/out time is sent (it goes to your manager for approval).</li>
           <li><b>Preview → Apply:</b> the preview shows exactly what happens per day. Days that already have a timesheet entry, a pending request, leave, a holiday or a weekly off are skipped (weekly off / holiday can be included with the tick box).</li>
-          <li><b>Submit:</b> when the week is complete, use <b>Open in Mynd</b> next to the week and press <i>Submit</i> there.</li>
+          <li><b>⚡ Sync with Jira (daily):</b> fill Jira as usual, then press <b>Sync with Jira</b>. JiraTime compares every day of the period (this week / shown month / month before): missing timesheet days get an entry with your Jira hours and description, absent days get a past-attendance request with your reason, and days where Mynd and Jira hours differ are listed. The preview opens as a popup — untick anything you do not want, press <b>Apply</b>, and every row shows proof read back from Mynd. Then JiraTime offers the <b>final submission</b> of the weeks that are now complete; nothing is submitted without that second confirmation.</li>
+          <li><b>🗂 History:</b> everything JiraTime sent (attendance, entries, submitted weeks) with the Mynd number and the current status (<b>⟳ Check status in Mynd</b>). <b>Modify</b> / <b>Undo</b> are offered while the week is still a draft: the week opens in your Mynd tab to change or delete the entry, and the history is re-checked when you come back.</li>
         </ol>
         <p class="muted tiny">The agent only makes the timesheet / attendance calls JiraTime needs, with your own Mynd session. No password or cookie is stored or sent anywhere.</p>
         <button class="small" data-go="mynd">Open Mynd timesheet</button>

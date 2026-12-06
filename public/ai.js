@@ -74,8 +74,8 @@ function aiRow(is, meta) {
   const used = meta.used ? (f[meta.used.id]?.value ?? (typeof f[meta.used.id] === "string" ? f[meta.used.id] : "")) : "";
   const tool = meta.tool ? [].concat(f[meta.tool.id] || []).map((o) => o?.value ?? o).filter(Boolean).join(", ") : "";
   const pct = aiPct(savedH, estS);
-  const done = f.status?.statusCategory?.key === "done";
-  return { id: is.id, key: is.key, summary: f.summary || "", status: f.status?.name || "", done, type: f.issuetype?.name || "", estS, spentS, parts, fieldH, savedH, used, tool, pct, band: aiBand(pct).id };
+  const done = f.status?.statusCategory?.key === "done", cat = f.status?.statusCategory?.key || "";
+  return { id: is.id, key: is.key, summary: f.summary || "", status: f.status?.name || "", cat, done, type: f.issuetype?.name || "", estS, spentS, parts, fieldH, savedH, used, tool, pct, band: aiBand(pct).id };
 }
 
 async function aiFetch(jql) {
@@ -197,7 +197,7 @@ function aiRender() {
         : `<button class="small aifix" data-k="${esc(r.key)}">Fields</button>`;
       return `<tr class="airow ${r.band}">
         <td><a href="${esc(base)}/browse/${esc(r.key)}" target="_blank" rel="noopener noreferrer"><b>${esc(r.key)}</b></a><small class="muted">${esc(r.summary.slice(0, 70))}</small></td>
-        <td class="muted">${esc(r.status)}</td>
+        <td>${jtStatusChip(r.key, r.status, r.cat)}</td>
         <td>${r.estS ? secsToDur(r.estS) : '<span class="st-failed">not set</span>'}</td>
         <td class="muted">${r.spentS ? secsToDur(r.spentS) : "—"}${r.estS && !r.done && r.savedH > 0 ? '<small title="Still open: the saving shrinks while more time is logged">in progress</small>' : ""}</td>
         <td title="${esc(`Original estimate ${secsToDur(r.estS)} − logged ${secsToDur(r.spentS)}` + (r.parts.length ? `\nIn Jira fields: ${r.parts.map((p) => `${p.name}: ${fmtHrs(p.h)}`).join(", ")}` : ""))}">${r.estS ? `<b class="${r.savedH < 0 ? "st-failed" : ""}">${fmtSaved(r.savedH)}</b>` : "—"}<small class="muted">${r.estS ? `${secsToDur(r.estS)} − ${secsToDur(r.spentS || 0)}` : ""}${r.fieldH ? ` · Jira field ${fmtHrs(r.fieldH)}` : ""}</small></td>
@@ -241,7 +241,9 @@ window.AIEFF = { band: aiBand, pct: aiPct, jiraSecs, badge: aiBadge, get bands()
   ["aiMin", "aiGood", "aiMax"].forEach((id) => $("#" + id).addEventListener("change", bandsChanged));
   $("#aiReset").onclick = () => { AI.bands = { ...AI_DEF }; store.set("aiBands", AI.bands); AI.rows.forEach((r) => { r.band = aiBand(r.pct).id; }); aiRender(); aiCard(); JT.emit("aibands"); };
   $("#aiStats").addEventListener("click", (e) => { const s = e.target.closest("[data-f]"); if (s) { AI.filter = AI.filter === s.dataset.f ? "all" : s.dataset.f; aiRender(); } });
-  $("#aiTable").addEventListener("click", (e) => {
+  $("#aiTable").addEventListener("click", async (e) => {
+    const sb = e.target.closest("[data-jst]");
+    if (sb) { const st = await jtStatusMenu(sb, sb.dataset.jst); if (st) { const upd = (list) => list.forEach((x) => { if (x.key === sb.dataset.jst) Object.assign(x, { status: st.name, cat: st.cat, done: st.cat === "done" }); }); upd(AI.rows); Object.values(AIM).forEach((c) => c.rows && upd(c.rows)); aiRender(); } return; }
     const btn = e.target.closest(".aifix"); if (!btn) return;
     const r = AI.rows.find((x) => x.key === btn.dataset.k); if (!r) return;
     const sug = btn.dataset.sug ? aiSuggest(r) : null;

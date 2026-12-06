@@ -66,6 +66,10 @@ function fdTimeInfo(f) {
   const remS = t.remainingEstimateSeconds ?? f.timeestimate ?? null;
   return { spentS, origS, remS, spent: t.timeSpent || (spentS ? fdSecs(spentS) : ""), orig: t.originalEstimate || (origS ? fdSecs(origS) : ""), rem: t.remainingEstimate || (remS != null ? fdSecs(remS) : "") };
 }
+function fdIssueHead() {
+  const i = FD.issue; if (!i) return;
+  $("#fdIssue").innerHTML = `${esc(`${i.key} — ${i.summary}`.slice(0, 90))} ${i.status ? jtStatusChip(i.key, i.status, i.cat) : ""}`;
+}
 function fdIsFilled(v) { return !(v == null || v === "" || (Array.isArray(v) && !v.length)); }
 
 async function fdLoadIssue(issue) {
@@ -76,8 +80,8 @@ async function fdLoadIssue(issue) {
     FD.fields = fdBuildFields(meta);
     FD.cur = Object.fromEntries(FD.fields.map((f) => [f.key, fdCurrent(f, data.fields || {})]));
     FD.time = fdTimeInfo(data.fields || {});
-    FD.issue = { id: data.id, key: data.key, summary: data.fields?.summary || issue.summary || "" };
-    $("#fdIssue").textContent = `${FD.issue.key} — ${FD.issue.summary}`.slice(0, 90);
+    FD.issue = { id: data.id, key: data.key, summary: data.fields?.summary || issue.summary || "", status: data.fields?.status?.name || "", cat: data.fields?.status?.statusCategory?.key || "" };
+    fdIssueHead();
   } catch (e) { FD.fields = []; $("#fdIssue").textContent = ""; toast("Could not load issue: " + e.message); }
   fdRender();
 }
@@ -305,3 +309,7 @@ window.openIssueFields = async (issue, values) => {
     input.value = d.dataset.n; d.parentElement.classList.add("hidden"); fdSet(f, { accountId: d.dataset.a, displayName: d.dataset.n });
   });
 })();
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("#fdIssue [data-jst]"); if (!b || !FD.issue) return;
+  const st = await jtStatusMenu(b, FD.issue.key); if (st) { Object.assign(FD.issue, { status: st.name, cat: st.cat }); fdIssueHead(); }
+});
