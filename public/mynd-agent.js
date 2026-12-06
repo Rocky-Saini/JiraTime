@@ -6,6 +6,7 @@
 (function () {
   "use strict";
   var APP_ORIGIN = "__APP_ORIGIN__";
+  var VERSION = 2;
   var host = APP_ORIGIN.replace(/^https?:\/\//, "");
   var st = window.__JTM_STATE = window.__JTM_STATE || { acked: false, timer: null };
   var toApp = function () { return window.opener || (window.parent !== window ? window.parent : null); };
@@ -46,7 +47,9 @@
     return { ok: r.ok, status: r.status, text: text };
   }
   async function op(msg) {
-    if (msg.type === "MY_PING") return { ok: true, alive: true, href: location.href.split("?")[0], page: pageInfo() };
+    if (msg.type === "MY_PING") return { ok: true, alive: true, version: VERSION, href: location.href.split("?")[0], page: pageInfo() };
+    if (msg.type === "MY_PASTFORM") return pastForm(msg.data || {}, !!msg.readOnly);
+    if (msg.type === "MY_SUBMITWEEK") return submitWeek(String(msg.monday || ""), !!msg.readOnly);
     if (msg.type === "MY_POST") {
       var name = String(msg.servlet || ""), modes = ALLOW[name], mode = modeOf(msg.body);
       if (!modes || modes.indexOf(mode) < 0) return { ok: false, error: "Not allowed: " + name + " / " + mode };
@@ -70,6 +73,119 @@
       return { ok: true };
     }
     return { ok: false, error: "Unknown operation" };
+  }
+  // ---------- driving Mynd's own pages in a hidden frame (same site, your session) ----------
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function frame(url) {
+    return new Promise(function (resolve, reject) {
+      var old = document.getElementById("jtm-frame"); if (old) old.remove();
+      var f = document.createElement("iframe"); f.id = "jtm-frame";
+      f.style.cssText = "position:fixed;left:-3000px;top:0;width:1200px;height:900px;border:0;visibility:hidden";
+      var t = setTimeout(function () { reject(new Error("Mynd page did not load in 40 s")); }, 40000);
+      f.onload = function () {
+        clearTimeout(t);
+        try { var w = f.contentWindow; if (!w.document || !w.document.body) throw new Error("empty"); hook(f); resolve(f); }
+        catch (e) { reject(new Error("Mynd does not allow its page to open inside JiraTime's helper frame (" + e.message + ")")); }
+      };
+      f.src = url; document.body.appendChild(f);
+    });
+  }
+  /** Record alert / confirm texts of the framed page; confirms are answered with OK. */
+  function hook(f) {
+    var w = f.contentWindow; f.msgs = f.msgs || [];
+    w.alert = function (m) { f.msgs.push(String(m)); }; w.confirm = function (m) { f.msgs.push(String(m)); return true; }; w.prompt = function (m) { f.msgs.push(String(m)); return ""; };
+  }
+  function waitNav(f, ms) {
+    return new Promise(function (resolve) {
+      var done = false, t = setTimeout(function () { if (!done) { done = true; resolve(false); } }, ms);
+      f.addEventListener("load", function once() { f.removeEventListener("load", once); if (!done) { done = true; clearTimeout(t); try { hook(f); } catch (e) { /* */ } resolve(true); } });
+    });
+  }
+  var txt = function (el) { return String(el && el.textContent || "").replace(/\s+/g, " ").trim(); };
+  /** The innermost table row whose first cell matches the label. */
+  function row(doc, re) {
+    var rows = [].slice.call(doc.querySelectorAll("tr")).reverse();
+    for (var i = 0; i < rows.length; i++) { var c = rows[i].cells && rows[i].cells[0]; if (c && re.test(txt(c)) && txt(c).length < 60) return rows[i]; }
+    return null;
+  }
+  function fire(el) { ["input", "change", "blur"].forEach(function (t) { try { el.dispatchEvent(new Event(t, { bubbles: true })); } catch (e) { /* */ } }); }
+  function setInput(el, v) { if (!el) return false; el.removeAttribute("readonly"); el.removeAttribute("disabled"); el.value = v; fire(el); return true; }
+  function pickSelect(sel, want) {
+    if (!sel) return false;
+    var opts = [].slice.call(sel.options), w = String(want).toLowerCase().trim(), n = parseInt(want, 10);
+    var o = opts.filter(function (x) { return x.value.toLowerCase() === w || txt(x).toLowerCase() === w; })[0]
+      || (isNaN(n) ? opts.filter(function (x) { return txt(x).toLowerCase().indexOf(w) >= 0; })[0] : opts.filter(function (x) { return parseInt(x.value || txt(x), 10) === n; })[0]);
+    if (!o) return false;
+    sel.value = o.value; fire(sel); return true;
+  }
+  /** Set "date + HH + MM + AM/PM" controls in one row. */
+  function setDateTime(r, date, hh, mm, ap) {
+    if (!r) return "row missing";
+    var inp = [].slice.call(r.querySelectorAll("input")).filter(function (x) { return !x.type || x.type === "text" || x.type === "date"; })[0];
+    var sels = r.querySelectorAll("select");
+    if (date && !setInput(inp, date)) return "date field missing";
+    if (sels.length >= 2) {
+      if (!pickSelect(sels[0], hh)) return "hour " + hh + " not offered";
+      var mOpts = [].slice.call(sels[1].options).map(function (o) { return parseInt(o.value || txt(o), 10); }).filter(function (x) { return !isNaN(x); });
+      var mPick = mOpts.filter(function (x) { return x <= mm; }).pop(); if (mPick == null) mPick = mOpts[0];
+      pickSelect(sels[1], mPick);
+    }
+    var radios = [].slice.call(r.querySelectorAll("input[type=radio]"));
+    var lab = function (x) { var n = x.nextSibling, t = ""; while (n && t.length < 6 && !(n.tagName === "INPUT")) { t += String(n.textContent || ""); n = n.nextSibling; } return t.trim().toLowerCase(); };
+    var rad = radios.filter(function (x) { return (x.value || "").toLowerCase() === ap; })[0]
+      || radios.filter(function (x) { return x.id && r.querySelector("label[for='" + x.id + "']") && txt(r.querySelector("label[for='" + x.id + "']")).toLowerCase() === ap; })[0]
+      || radios.filter(function (x) { return lab(x).indexOf(ap) === 0; })[0];
+    if (radios.length && !rad) rad = radios[ap === "am" ? 0 : 1];
+    if (rad) { rad.checked = true; rad.click(); fire(rad); }
+    return "";
+  }
+  function submitBtn(doc) {
+    return [].slice.call(doc.querySelectorAll("input[type=button],input[type=submit],button,a")).filter(function (b) { return /^\s*submit\s*$/i.test(b.value || txt(b)); })[0];
+  }
+  async function pastForm(d, readOnly) {
+    var f = await frame("/asperm/servlet/ggs.erm.beans.web.ODRequest?mode=past"), doc = f.contentDocument;
+    var rr = row(doc, /reason/i), reasonSel = rr && rr.querySelector("select");
+    var reasons = reasonSel ? [].slice.call(reasonSel.options).map(function (o) { return txt(o); }).filter(Boolean) : [];
+    if (readOnly) return { ok: true, reasons: reasons, approver: txt([].slice.call(doc.querySelectorAll("b,td,span")).filter(function (x) { return /^Approval By/i.test(txt(x)); })[0]).slice(0, 160) };
+    var err = "";
+    if (!setInput(row(doc, /^for date/i) && row(doc, /^for date/i).querySelector("input"), d.date)) return { ok: false, error: "Mynd form: “For date” field not found" };
+    await sleep(1500);                                 // the page reads the planned shift for the date
+    err = setDateTime(row(doc, /^in date/i), d.date, d.inH, d.inM, d.inAP); if (err) return { ok: false, error: "Mynd form, in time: " + err };
+    err = setDateTime(row(doc, /^out date/i), d.outDate || d.date, d.outH, d.outM, d.outAP); if (err) return { ok: false, error: "Mynd form, out time: " + err };
+    if (!reasonSel || !pickSelect(reasonSel, d.reason)) return { ok: false, error: "Mynd form: reason “" + d.reason + "” not found (offered: " + reasons.join(", ") + ")" };
+    var rm = row(doc, /remark/i), rmEl = rm && (rm.querySelector("textarea") || rm.querySelector("input[type=text],input:not([type])"));
+    if (rmEl) setInput(rmEl, d.remarks || "");
+    await sleep(600);
+    var planned = txt(row(doc, /planned status/i) && row(doc, /planned status/i).nextElementSibling) || "";
+    var btn = submitBtn(doc); if (!btn) return { ok: false, error: "Mynd form: Submit button not found" };
+    f.msgs = [];
+    var nav = waitNav(f, 20000); btn.click();
+    var navigated = await nav; await sleep(800);
+    var after = ""; try { after = txt(f.contentDocument.body).slice(0, 400); } catch (e) { /* */ }
+    return { ok: true, navigated: navigated, alerts: f.msgs.slice(), planned: planned, after: after };
+  }
+  async function submitWeek(monday, readOnly) {
+    var f = await frame("/asperm/servlet/ggs.erm.servlet.timesheet.TimeSheetS?mode=createTimesheet"), doc = f.contentDocument;
+    var MON = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+    var headIso = function () {
+      var el = [].slice.call(f.contentDocument.querySelectorAll("td,div,span,th")).filter(function (x) { return /Week No/i.test(txt(x)) && txt(x).length < 90; }).pop();
+      var m = el && txt(el).match(/(\d{1,2})-([A-Za-z]{3})-(\d{4})/); if (!m) return { el: el, iso: "" };
+      var d = new Date(+m[3], MON[m[2].toLowerCase()], +m[1]); return { el: el, iso: d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2), text: txt(el) };
+    };
+    for (var step = 0; step < 16; step++) {
+      var h = headIso(); if (!h.iso) return { ok: false, error: "Mynd timesheet page: week header not found" };
+      if (h.iso === monday) break;
+      if (h.iso < monday) return { ok: false, error: "Mynd shows week " + h.text + "; JiraTime only goes back to older weeks" };
+      var prev = h.el.querySelector("a,img,span[onclick],*[onclick]") || [].slice.call(f.contentDocument.querySelectorAll("a,img,span,td")).filter(function (x) { return /^[◀◄<]$/.test(txt(x)) || /prev/i.test(x.getAttribute("onclick") || "") || /prev|left/i.test(x.getAttribute("src") || ""); })[0];
+      if (!prev) return { ok: false, error: "Mynd timesheet page: previous-week arrow not found" };
+      var nav = waitNav(f, 6000); prev.click(); await nav; await sleep(1800);
+    }
+    var hh = headIso(); if (hh.iso !== monday) return { ok: false, error: "Could not open the week of " + monday + " (Mynd shows " + (hh.text || "?") + ")" };
+    var btn = submitBtn(f.contentDocument);
+    if (readOnly) return { ok: true, week: hh.text, canSubmit: !!btn };
+    if (!btn) return { ok: false, error: "Mynd shows no Submit button for this week (already submitted?)" };
+    f.msgs = []; var nv = waitNav(f, 20000); btn.click(); var navigated = await nv; await sleep(1200);
+    return { ok: true, week: hh.text, navigated: navigated, alerts: f.msgs.slice() };
   }
   /** Who is logged in, from this page (best effort; the app has other ways too). */
   function pageInfo() {

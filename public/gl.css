@@ -384,3 +384,11 @@ button.danger-s{background:var(--bad);border:0;color:#fff;font-weight:600}
 .my-desc{width:100%;min-width:260px;margin-top:4px;background:var(--bg2);border:1px solid var(--bd);border-radius:8px;color:var(--tx);font:12px/1.4 inherit;padding:5px 7px;resize:vertical}
 .my-hero{text-align:center;padding:30px}
 .my-fields select[size]{background:var(--bg2);color:var(--tx);border-radius:9px;padding:4px}.my-fields select[size] option{padding:3px 6px;border-radius:5px}.my-fields select[size] option:checked{background:var(--acc);color:#fff}
+.my-modes{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.my-modes button{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:12px 16px;border-radius:14px;background:var(--card)}
+.my-modes button span{font-size:12px;color:var(--mut)}.my-modes button b{font-size:15px}
+.my-modes button.on{border-color:var(--ok);background:linear-gradient(135deg,rgba(22,163,74,.16),rgba(22,163,74,.04)),var(--card);box-shadow:0 0 0 1px rgba(22,163,74,.35) inset}
+.my-stats .stat.warn b{color:var(--warn)}
+.my-jw div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:320px}
+.my-pt td small{display:block}
+.my-fields textarea{width:100%;background:var(--bg2);color:var(--tx);border:1px solid var(--bd);border-radius:9px;padding:8px 10px;font:13px/1.45 inherit;resize:vertical}.my-fields textarea:focus{border-color:var(--acc);outline:none}

@@ -8,8 +8,8 @@
 const MYA = { win: null, ready: false, origin: "https://www.myemploywise.com", info: null, hint: "" };
 const MY = {
   uid: "", name: "", weeks: null, requests: null, cal: {}, wk: {}, meta: { acts: null, accts: {}, projs: {}, subs: {} },
-  y: new Date().getFullYear(), m: new Date().getMonth(), sel: new Set(), plan: null, busy: false, err: "",
-  prefs: (() => { const d = { act: "", acc: "", proj: "", grp: "", sub: "", hours: "jira", fixed: 9, att: true, ts: true, inT: "09:30", outT: "18:30", offDays: false };
+  y: new Date().getFullYear(), m: new Date().getMonth(), mode: "ts", selTs: new Set(), selAtt: new Set(), plan: null, busy: false, err: "",
+  prefs: (() => { const d = { act: "", acc: "", proj: "", grp: "", sub: "", hours: "jira", fixed: 9, inT: "09:30", outT: "18:30", reason: "Forgot to mark attendance", remarks: "", offDays: false };
     try { return { ...d, ...JSON.parse(localStorage.getItem("jiratime.mynd.prefs") || "{}") }; } catch { return d; } })(),
 };
 const myDev = () => localStorage.getItem("jiratime.mynd.devOrigin") || "";
@@ -175,16 +175,19 @@ function myJiraDay(iso) {
 }
 
 // ================= page =================
+const MY_AGENT_VERSION = 2;
 function myPill() {
   const p = $("#myPill"); if (!p) return;
   p.className = "pill " + (MYA.ready ? "ok" : "warn");
   p.textContent = MYA.ready ? `● Mynd connected${MY.name ? " · " + MY.name : ""}` : "Mynd not connected";
-  $("#mySetup")?.classList.toggle("hidden", MYA.ready);
+  $("#mySetup")?.classList.toggle("hidden", MYA.ready && !MY.oldAgent);
 }
 async function myAfterConnect() {
   MY.err = "";
-  try { await myWho(); await Promise.all([myLoadWeeks(), myLoadRequests()]); myPill(); }
-  catch (e) { MY.err = e.message; }
+  try {
+    const ping = await myCall({ type: "MY_PING" }); MY.oldAgent = (ping?.version || 1) < MY_AGENT_VERSION;
+    await myWho(); await Promise.all([myLoadWeeks(), myLoadRequests()]); myPill();
+  } catch (e) { MY.err = e.message; }
   myRender();
 }
 const MYDT = { W: "Working", WO: "Weekly off", H: "Holiday" };
@@ -206,72 +209,108 @@ function myDayInfo(iso) {
   const absent = d ? /ABSENT/i.test(d.status) : !!c.absent;
   return { type, holiday: d?.holiday || c.holiday || "", present, absent, inT: d?.in || "", status: d?.status || "", ents, mins, req, leave, avail: d?.avail || 0 };
 }
+const mySel = () => (MY.mode === "att" ? (MY.selAtt ||= new Set()) : (MY.selTs ||= new Set()));
+const myCanAtt = (iso, i) => iso < todayStr() && i.type === "W" && !i.present && !i.req && !i.leave;
+function myStats() {
+  const today = todayStr(), wkThis = MY.weeks?.find((w) => w.start === myMon(today));
+  const draft = (MY.weeks || []).filter((w) => /draft|saved|new/i.test(w.status)).length, pendReq = (MY.requests || []).filter((r) => /pending/i.test(r.status)).length;
+  const abs = Object.keys(MY.cal[monthKey(MY.y, MY.m)] || {}).filter((iso) => myCanAtt(iso, myDayInfo(iso)) && myDayInfo(iso).absent).length;
+  return `<div class="stat"><b>${esc(MY.name || "—")}</b><span>Mynd user ${esc(MY.uid || "")}</span></div>
+    <div class="stat"><b>${wkThis ? wkThis.hours + "h" : "0h"}</b><span>timesheet this week</span><small>${esc(wkThis?.status || "not started")}</small></div>
+    <div class="stat ${draft ? "warn" : ""}"><b>${draft}</b><span>week${draft === 1 ? "" : "s"} not submitted</span><small>of ${(MY.weeks || []).length} recent weeks</small></div>
+    <div class="stat"><b>${pendReq}</b><span>requests waiting for approval</span></div>
+    <div class="stat ${abs ? "bad" : ""}"><b>${abs}</b><span>absent days in ${MONTHS[MY.m].slice(0, 3)}</span><small>no attendance, no request</small></div>`;
+}
 function myRender() {
   const box = $("#myMain"); if (!box) return;
   myPill();
   if (!MYA.ready) { box.innerHTML = `<div class="card my-hero"><h3>🟢 Mynd timesheet</h3><p class="muted">Connect your Mynd tab above to see your attendance and timesheets here.</p></div>`; return; }
-  const P = MY.prefs, today = todayStr(), wkThis = MY.weeks?.find((w) => w.start === myMon(today));
-  const pendTs = (MY.weeks || []).filter((w) => /pending|draft|saved/i.test(w.status)).length, pendReq = (MY.requests || []).filter((r) => /pending/i.test(r.status)).length;
-  const absentCount = Object.entries(MY.cal[monthKey(MY.y, MY.m)] || {}).filter(([d, c]) => c.absent && d <= today).length;
+  const att = MY.mode === "att";
   box.innerHTML = `${MY.err ? `<div class="warnbox">⚠ ${esc(MY.err)}</div>` : ""}
-    <div class="stats my-stats">
-      <div class="stat"><b>${esc(MY.name || "—")}</b><span>Mynd user ${esc(MY.uid || "")}</span></div>
-      <div class="stat"><b>${wkThis ? wkThis.hours + "h" : "0h"}</b><span>timesheet this week</span><small>${esc(wkThis?.status || "not started")}</small></div>
-      <div class="stat"><b>${pendTs}</b><span>timesheets pending</span><small>of ${(MY.weeks || []).length} recent weeks</small></div>
-      <div class="stat"><b>${pendReq}</b><span>requests pending approval</span></div>
-      <div class="stat ${absentCount ? "bad" : ""}" id="myAbs"><b>${absentCount}</b><span>absent days in ${MONTHS[MY.m].slice(0, 3)}</span><small>without attendance</small></div></div>
+    ${MY.oldAgent ? '<div class="warnbox">⚠ Your <b>JiraTime Mynd Agent</b> bookmark is an older version. Delete it, drag the ⭐ link above to the bookmarks bar again, and click it in the Mynd tab — needed for attendance with a reason and for submitting weeks.</div>' : ""}
+    <div class="stats my-stats" id="myStats">${myStats()}</div>
+    <div class="my-modes"><button class="${att ? "" : "on"}" data-myact="mode:ts"><b>📝 Billable timesheet</b><span>hours, project and description from Jira</span></button>
+      <button class="${att ? "on" : ""}" data-myact="mode:att"><b>🕘 Past attendance</b><span>days you forgot to mark, with a reason</span></button></div>
     <div class="my-grid">
       <div class="card my-cal-card">
         <div class="row-actions" style="margin:0 0 8px"><button class="small" data-myact="prev">◀</button><b class="my-mt">${MONTHS[MY.m]} ${MY.y}</b><button class="small" data-myact="next">▶</button><span class="grow"></span>
-          <button class="small" data-myact="selabsent" title="Working days marked absent, without a request">Select absent days</button>
-          <button class="small" data-myact="seljira" title="Days with Jira time but no Mynd timesheet entry">Select days to fill</button>
+          ${att ? '<button class="small" data-myact="selauto" title="Past working days marked absent, without a request or leave">Select absent days</button>' : '<button class="small" data-myact="selauto" title="Working days with Jira time but no Mynd timesheet entry">Select days to fill</button>'}
           <button class="small ghost" data-myact="selnone">Clear</button><button class="small ghost" data-myact="reload" title="Read Mynd again">⟳</button></div>
         <div id="myCal" class="my-cal"><p class="muted tiny"><span class="spin"></span> Reading Mynd and Jira…</p></div>
-        <div class="legend tiny"><span><i class="lg my-p"></i>present</span><span><i class="lg my-a"></i>absent</span><span><i class="lg my-r"></i>request pending</span><span><i class="lg my-off"></i>off / holiday</span><span>🗒 timesheet hours · 🔷 Jira hours</span></div>
+        <div class="legend tiny">${att ? '<span><i class="lg my-p"></i>present</span><span><i class="lg my-a"></i>absent — can be requested</span><span><i class="lg my-r"></i>request pending</span><span><i class="lg my-off"></i>off / holiday / leave</span>'
+          : '<span><i class="lg my-p"></i>timesheet filled</span><span><i class="lg my-a"></i>Jira time, no timesheet</span><span><i class="lg my-off"></i>off / holiday</span><span>🗒 Mynd · 🔷 Jira hours</span>'}</div>
       </div>
-      <div class="card my-form">
-        <h4 style="margin:0 0 8px">What to do for the selected days <span class="muted tiny" id="mySelN"></span></h4>
-        <label class="check"><input type="checkbox" id="myTsOn" ${P.ts ? "checked" : ""}> <b>Fill timesheet</b></label>
-        <div class="my-fields" id="myTsBox">
-          <label>Activity <select id="myAct"><option>…</option></select></label>
-          <label>Account <select id="myAcc"><option>…</option></select></label>
-          <label class="wide">Project <input id="myProjQ" placeholder="search project…" autocomplete="off"><select id="myProj" size="5"></select></label>
-          <label>Activity group <select id="myGrp"><option>…</option></select></label>
-          <label>Sub group <select id="mySub"><option>…</option></select></label>
-          <label>Hours <select id="myHrs"><option value="jira" ${P.hours === "jira" ? "selected" : ""}>Hours logged in Jira that day</option><option value="fixed" ${P.hours === "fixed" ? "selected" : ""}>Fixed hours</option><option value="avail" ${P.hours === "avail" ? "selected" : ""}>Mynd available hours (shift)</option></select></label>
-          <label id="myFixL" class="${P.hours === "fixed" ? "" : "hidden"}">Fixed <input id="myFix" type="number" min="0.5" max="24" step="0.5" value="${esc(P.fixed)}"></label>
-          <p class="muted tiny wide">Description is taken from your Jira worklogs of that day (issue key, summary and your comments); you can edit each one in the preview.</p>
-        </div>
-        <label class="check" style="margin-top:10px"><input type="checkbox" id="myAttOn" ${P.att ? "checked" : ""}> <b>Request past attendance</b> for absent working days</label>
-        <div class="my-fields" id="myAttBox"><label>In <input id="myIn" type="time" value="${esc(P.inT)}"></label><label>Out <input id="myOut" type="time" value="${esc(P.outT)}"></label></div>
-        <label class="check tiny"><input type="checkbox" id="myOff" ${P.offDays ? "checked" : ""}> also fill weekly-off / holiday days</label>
-        <div class="row-actions" style="margin:12px 0 0"><button class="primary" data-myact="preview" style="width:auto;margin:0">Preview</button><span class="muted tiny">Nothing is sent to Mynd until you press Apply.</span></div>
-      </div></div>
+      <div class="card my-form">${att ? myAttForm() : myTsForm()}</div></div>
     <div id="myPlan"></div>
     <div class="my-grid">
-      <div class="card"><h4 style="margin:0 0 8px">My timesheets</h4><table class="gl-tbl">${(MY.weeks || []).slice(0, 10).map((w) => `<tr><td><b>Week ${w.week}</b><small class="muted">${esc(prettyDate(w.start))} – ${esc(prettyDate(w.end))}</small></td><td>${w.hours}h</td><td><span class="eff ${/approv/i.test(w.status) ? "good" : /reject/i.test(w.status) ? "low" : "noest"}">${esc(w.status)}</span></td>
-        <td><button class="small" data-myact="openweek:${w.start}">Open in Mynd</button></td></tr>`).join("") || '<tr><td class="muted">No timesheets yet.</td></tr>'}</table></div>
-      <div class="card"><h4 style="margin:0 0 8px">My requests</h4><table class="gl-tbl">${(MY.requests || []).slice(0, 12).map((r) => `<tr><td><b>${esc(/OD_PA/.test(r.type) ? "Past attendance" : r.type)}</b><small class="muted">${esc(prettyDate(r.from))}${r.to !== r.from ? " – " + esc(prettyDate(r.to)) : ""} · applied ${esc(prettyDate(r.applied))}</small></td>
+      <div class="card"><h4 style="margin:0 0 8px">My timesheets</h4><table class="gl-tbl">${(MY.weeks || []).slice(0, 10).map((w) => { const draft = /draft|saved|new/i.test(w.status);
+        return `<tr><td><b>Week ${w.week}</b><small class="muted">${esc(prettyDate(w.start))} – ${esc(prettyDate(w.end))}</small></td><td>${w.hours}h</td><td><span class="eff ${/approv/i.test(w.status) ? "good" : /reject/i.test(w.status) ? "low" : draft ? "over" : "noest"}">${esc(w.status)}</span></td>
+        <td class="nowrap">${draft ? `<button class="small primary-s" data-myact="submitweek:${w.start}">Submit</button>` : ""} <button class="small ghost" data-myact="openweek:${w.start}">Open in Mynd</button></td></tr>`; }).join("") || '<tr><td class="muted">No timesheets yet.</td></tr>'}</table></div>
+      <div class="card"><h4 style="margin:0 0 8px">My requests</h4><table class="gl-tbl">${(MY.requests || []).slice(0, 12).map((r) => `<tr><td><b>${esc(/OD_PA/.test(r.type) ? "Past attendance" : r.type)}</b><small class="muted">${esc(prettyDate(r.from))}${r.to !== r.from ? " – " + esc(prettyDate(r.to)) : ""} · applied ${esc(prettyDate(r.applied))} · #${esc(r.id)}</small></td>
         <td><span class="eff ${/approv/i.test(r.status) && !/pending/i.test(r.status) ? "good" : /reject/i.test(r.status) ? "low" : "noest"}">${esc(r.status)}</span></td><td class="muted tiny">${esc(r.approver || "")}</td></tr>`).join("") || '<tr><td class="muted">No requests.</td></tr>'}</table></div></div>`;
-  const savePref = () => { Object.assign(P, { ts: $("#myTsOn").checked, att: $("#myAttOn").checked, hours: $("#myHrs").value, fixed: +$("#myFix").value || 9, inT: $("#myIn").value || "09:30", outT: $("#myOut").value || "18:30", offDays: $("#myOff").checked }); mySave(); $("#myFixL").classList.toggle("hidden", P.hours !== "fixed"); $("#myTsBox").classList.toggle("dim", !P.ts); $("#myAttBox").classList.toggle("dim", !P.att); };
-  ["#myTsOn", "#myAttOn", "#myHrs", "#myFix", "#myIn", "#myOut", "#myOff"].forEach((s) => $(s).addEventListener("change", savePref));
-  savePref(); myPickers(); myCalDraw(); myMonthData().then(myCalDraw);
+  const P = MY.prefs, save = () => {
+    if (att) Object.assign(P, { inT: $("#myIn").value || "09:30", outT: $("#myOut").value || "18:30", reason: $("#myReason").value, remarks: $("#myRemarks").value });
+    else { Object.assign(P, { hours: $("#myHrs").value, fixed: +$("#myFix").value || 9, offDays: $("#myOff").checked }); $("#myFixL").classList.toggle("hidden", P.hours !== "fixed"); }
+    mySave();
+  };
+  box.querySelectorAll(".my-form input, .my-form select, .my-form textarea").forEach((el) => { if (!/myProj|myAct|myAcc|myGrp|mySub/.test(el.id)) el.addEventListener("change", save); });
+  if (att) myReasons(); else myPickers();
+  myCalDraw(); myMonthData().then(() => { myCalDraw(); const st = $("#myStats"); if (st) st.innerHTML = myStats(); });
+}
+function myTsForm() {
+  const P = MY.prefs;
+  return `<h4 style="margin:0 0 4px">📝 Billable timesheet <span class="muted tiny" id="mySelN"></span></h4>
+    <p class="muted tiny" style="margin:0 0 8px">One entry per selected day. Days that already have an entry in Mynd are never changed.</p>
+    <div class="my-fields">
+      <label>Activity <select id="myAct"><option>…</option></select></label>
+      <label>Account <select id="myAcc"><option>…</option></select></label>
+      <label class="wide">Project <input id="myProjQ" placeholder="search project…" autocomplete="off"><select id="myProj" size="5"></select></label>
+      <label>Activity group <select id="myGrp"><option>…</option></select></label>
+      <label>Sub group <select id="mySub"><option>…</option></select></label>
+      <label>Hours <select id="myHrs"><option value="jira" ${P.hours === "jira" ? "selected" : ""}>Hours logged in Jira that day</option><option value="fixed" ${P.hours === "fixed" ? "selected" : ""}>Fixed hours</option><option value="avail" ${P.hours === "avail" ? "selected" : ""}>Shift hours from Mynd</option></select></label>
+      <label id="myFixL" class="${P.hours === "fixed" ? "" : "hidden"}">Fixed hours <input id="myFix" type="number" min="0.5" max="24" step="0.5" value="${esc(P.fixed)}"></label>
+      <p class="muted tiny wide" style="margin:0">Description = your Jira worklogs of that day (issue key, summary, your comments). You can edit each one in the preview.</p>
+      <label class="check tiny wide"><input type="checkbox" id="myOff" ${P.offDays ? "checked" : ""}> also allow weekly-off / holiday days</label>
+    </div>
+    <div class="row-actions" style="margin:12px 0 0"><button class="primary" data-myact="preview" style="width:auto;margin:0">Preview timesheet</button><span class="muted tiny">Nothing is sent before you press Apply.</span></div>`;
+}
+function myAttForm() {
+  const P = MY.prefs, reasons = MY.reasons || ["Access not available", "Forgot to mark attendance", "Forgot to swipe"];
+  return `<h4 style="margin:0 0 4px">🕘 Past attendance <span class="muted tiny" id="mySelN"></span></h4>
+    <p class="muted tiny" style="margin:0 0 8px">For past working days marked absent. Each day is sent as Mynd's own “Apply for Past Attendance” form and goes to ${esc(MY.approver || "your manager")} for approval.</p>
+    <div class="my-fields">
+      <label>In time <input id="myIn" type="time" value="${esc(P.inT)}"></label>
+      <label>Out time <input id="myOut" type="time" value="${esc(P.outT)}"></label>
+      <label class="wide">Reason for not marking <select id="myReason">${reasons.map((r) => `<option ${r === P.reason ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
+      <label class="wide">Remarks <textarea id="myRemarks" rows="2" placeholder="e.g. Worked from office, swipe card not working">${esc(P.remarks || "")}</textarea></label>
+      <p class="muted tiny wide" style="margin:0">Tip: the preview shows your Jira work of each day as proof that you were working.</p>
+    </div>
+    <div class="row-actions" style="margin:12px 0 0"><button class="primary" data-myact="preview" style="width:auto;margin:0">Preview attendance</button><span class="muted tiny">Nothing is sent before you press Apply.</span></div>`;
+}
+async function myReasons() {
+  if (MY.reasons) return;
+  try {
+    const r = await myCall({ type: "MY_PASTFORM", readOnly: true }, 50000);
+    if (r?.ok && r.reasons?.length) { MY.reasons = r.reasons; MY.approver = (r.approver || "").replace(/^Approval By\s*/i, "").trim(); if (MY.mode === "att" && $("#myReason")) { const keep = $("#myReason").value; $("#myReason").innerHTML = MY.reasons.map((x) => `<option ${x === (MY.prefs.reason || keep) ? "selected" : ""}>${esc(x)}</option>`).join(""); } }
+  } catch { /* keep the defaults */ }
 }
 function myCalDraw() {
   const el = $("#myCal"); if (!el) return;
-  const first = new Date(MY.y, MY.m, 1), days = new Date(MY.y, MY.m + 1, 0).getDate(), lead = (first.getDay() + 6) % 7, today = todayStr();
+  const first = new Date(MY.y, MY.m, 1), days = new Date(MY.y, MY.m + 1, 0).getDate(), lead = (first.getDay() + 6) % 7, today = todayStr(), att = MY.mode === "att", sel = mySel();
   let h = DOW.map((d) => `<div class="dow">${d}</div>`).join("") + '<div class="day empty"></div>'.repeat(lead);
   for (let d = 1; d <= days; d++) {
     const iso = ymd(MY.y, MY.m, d), i = myDayInfo(iso), j = monthData(iso).byDate[iso]?.secs || 0;
-    const off = i.type === "WO" || i.type === "H", cls = ["day", "my-day", off ? "my-off" : i.req ? "my-r" : i.present ? "my-p" : i.absent && iso <= today ? "my-a" : "", MY.sel.has(iso) ? "selected" : "", iso === today ? "today" : ""].filter(Boolean).join(" ");
+    const off = i.type === "WO" || i.type === "H" || (i.leave && !/reject/i.test(i.leave.status));
+    const state = att ? (off ? "my-off" : i.req ? "my-r" : i.present ? "my-p" : i.absent && iso < today ? "my-a" : "")
+      : (i.type === "WO" || i.type === "H" ? "my-off" : i.mins ? "my-p" : j ? "my-a" : "");
+    const badge = att ? (i.holiday ? "🎉" : i.leave ? "🏖" : i.req ? "⏳" : i.present ? "P" : i.absent && iso < today && !off ? "A" : off ? "off" : "")
+      : (i.holiday ? "🎉" : i.type === "WO" ? "off" : i.mins ? "✓" : "");
     const tip = [MYDT[i.type] || "", i.holiday, i.status, i.inT ? "in " + i.inT : "", i.req ? `past attendance ${i.req.status}` : "", i.leave ? `leave ${i.leave.status}` : "", i.mins ? `timesheet ${fmtH(i.mins * 60)}: ${i.ents.map((e) => e.project).join(", ")}` : "", j ? `Jira ${fmtH(j)}` : ""].filter(Boolean).join("\n");
-    h += `<div class="${cls}" data-myd="${iso}" title="${esc(tip)}"><span class="n">${d}</span><span class="my-b">${i.holiday ? "🎉" : i.leave ? "🏖" : ""}${i.present ? "P" : i.req ? "⏳" : i.leave ? "" : i.absent && !off && iso <= today ? "A" : off ? (i.type === "H" ? "H" : "off") : ""}</span>
-      <span class="h">${i.mins ? `🗒${fmtH(i.mins * 60)}` : ""}${j ? ` 🔷${fmtH(j)}` : ""}</span></div>`;
+    h += `<div class="${["day", "my-day", state, sel.has(iso) ? "selected" : "", iso === today ? "today" : ""].filter(Boolean).join(" ")}" data-myd="${iso}" title="${esc(tip)}"><span class="n">${d}</span><span class="my-b">${badge}</span>
+      <span class="h">${att ? (i.inT ? "in " + esc(i.inT) : j ? `🔷${fmtH(j)}` : "") : `${i.mins ? `🗒${fmtH(i.mins * 60)}` : ""}${j ? ` 🔷${fmtH(j)}` : ""}`}</span></div>`;
   }
   el.innerHTML = `<div class="calendar">${h}</div>`;
-  const abs = Object.keys(MY.cal[monthKey(MY.y, MY.m)] || {}).filter((iso) => { const i = myDayInfo(iso); return iso < today && i.absent && !i.present && !i.req && !i.leave && i.type === "W"; }).length, ab = $("#myAbs");
-  if (ab) { ab.classList.toggle("bad", !!abs); ab.innerHTML = `<b>${abs}</b><span>absent days in ${MONTHS[MY.m].slice(0, 3)}</span><small>without attendance or request</small>`; }
-  $("#mySelN").textContent = MY.sel.size ? `· ${MY.sel.size} day${MY.sel.size === 1 ? "" : "s"} selected` : "· click days in the calendar";
+  const n = $("#mySelN"); if (n) n.textContent = sel.size ? `· ${sel.size} day${sel.size === 1 ? "" : "s"} selected` : "· click days in the calendar";
 }
 
 // ---------- project picker ----------
@@ -279,14 +318,14 @@ async function myPickers() {
   const P = MY.prefs, opt = (list, cur) => list.map((x) => `<option value="${esc(x.id)}" ${String(x.id) === String(cur) ? "selected" : ""}>${esc(x.name)}</option>`).join("");
   try {
     const acts = await myActs(); if (!$("#myAct")) return;
-    if (!acts.some((a) => a.id === P.act)) P.act = (acts.find((a) => /billable/i.test(a.name)) || acts[0]).id;
+    if (!acts.some((a) => a.id === P.act)) P.act = (acts.find((a) => /billable/i.test(a.name) && !/non/i.test(a.name)) || acts[0]).id;
     $("#myAct").innerHTML = opt(acts, P.act);
     const act = acts.find((a) => a.id === P.act), ag = await myAccGrp(act); if (!$("#myAcc")) return;
     if (!ag.accounts.some((a) => a.id === P.acc)) P.acc = ag.accounts[0]?.id || "";
     if (!ag.groups.some((g) => g.id === P.grp)) P.grp = ag.groups[0]?.id || "";
     $("#myAcc").innerHTML = opt(ag.accounts, P.acc) || "<option value=''>no account</option>";
     $("#myGrp").innerHTML = opt(ag.groups, P.grp);
-    const [projs, subs] = await Promise.all([P.acc ? myProjects(act, P.acc, [...MY.sel].sort()[0] || todayStr()) : [], P.grp ? mySubs(P.grp) : []]); if (!$("#myProj")) return;
+    const [projs, subs] = await Promise.all([P.acc ? myProjects(act, P.acc, [...mySel()].sort()[0] || todayStr()) : [], P.grp ? mySubs(P.grp) : []]); if (!$("#myProj")) return;
     if (!subs.some((s) => s.id === P.sub)) P.sub = subs[0]?.id || "";
     $("#mySub").innerHTML = opt(subs, P.sub);
     const drawP = () => { const q = $("#myProjQ").value.toLowerCase().split(/\s+/).filter(Boolean); const list = projs.filter((p) => q.every((t) => p.name.toLowerCase().includes(t)));
@@ -303,112 +342,137 @@ async function myPickers() {
 }
 const myNameOf = (list, id) => list?.find((x) => String(x.id) === String(id))?.name || "";
 
-// ================= plan / apply =================
+// ================= preview =================
 async function myPreview() {
-  if (!MY.sel.size) return toast("Select days in the calendar first");
-  const P = MY.prefs, dates = [...MY.sel].sort(), today = todayStr();
-  if (P.ts && !P.proj) return toast("Choose a project");
+  const sel = mySel(), att = MY.mode === "att";
+  if (!sel.size) return toast("Select days in the calendar first");
+  const P = MY.prefs, dates = [...sel].sort(), today = todayStr();
+  if (!att && !P.proj) return toast("Choose a project");
+  if (att && !P.reason) P.reason = $("#myReason")?.value || "";
   const out = $("#myPlan"); out.innerHTML = '<div class="card"><p class="muted"><span class="spin"></span> Checking Mynd and Jira for the selected days…</p></div>';
   try {
     await Promise.all([...new Set(dates.map((d) => d.slice(0, 7)))].map((k) => { const [y, m] = k.split("-").map(Number); return loadMonth(y, m - 1).catch(() => {}); }));
     await myLoadRequests();
     await pool([...new Set(dates.map(myMon))], 2, (mo) => myLoadWeek(mo, true));
   } catch (e) { out.innerHTML = `<div class="warnbox">⚠ ${esc(e.message)}</div>`; return; }
-  const acts = MY.meta.acts, act = acts.find((a) => a.id === P.act), ag = MY.meta.accts[P.act], projs = Object.entries(MY.meta.projs).find(([k]) => k.startsWith(`${P.act}|${P.acc}|`))?.[1];
-  const label = `${myNameOf(acts, P.act)} · ${myNameOf(ag?.accounts, P.acc)} · ${myNameOf(projs, P.proj)} · ${myNameOf(ag?.groups, P.grp)} / ${myNameOf(MY.meta.subs[P.grp], P.sub)}`;
+  MY.planMode = MY.mode;
   MY.plan = dates.map((iso) => {
     const i = myDayInfo(iso), jd = myJiraDay(iso), off = i.type === "WO" || i.type === "H", row = { iso, i, jd };
-    // attendance
-    if (!P.att) row.att = { skip: "—" };
-    else if (iso >= today) row.att = { skip: "today / future — mark in on Mynd" };
-    else if (off) row.att = { skip: i.holiday || MYDT[i.type] };
-    else if (i.present) row.att = { skip: `present${i.inT ? " (in " + i.inT + ")" : ""}` };
-    else if (i.req) row.att = { skip: `request ${i.req.status.toLowerCase()}` };
-    else if (i.leave) row.att = { skip: `on leave (${i.leave.status.toLowerCase()})` };
-    else row.att = { todo: true, text: `${myAmPm(P.inT)} – ${myAmPm(P.outT)}` };
-    // timesheet
-    const secs = P.hours === "jira" ? jd.secs : P.hours === "avail" ? Math.round(i.avail * 3600) : Math.round(P.fixed * 3600);
-    if (!P.ts) row.ts = { skip: "—" };
-    else if (i.ents.length) row.ts = { skip: `already ${fmtH(i.mins * 60)} (${i.ents.map((e) => e.project).join(", ").slice(0, 60)})` };
-    else if (off && !P.offDays) row.ts = { skip: i.holiday || MYDT[i.type] };
-    else if (i.leave && /approv/i.test(i.leave.status) && !/pending/i.test(i.leave.status)) row.ts = { skip: "on leave" };
-    else if (!secs) row.ts = { skip: P.hours === "jira" ? "no time logged in Jira" : "0 hours" };
-    else if (secs > 24 * 3600) row.ts = { skip: "more than 24h" };
-    else row.ts = { todo: true, secs, desc: jd.desc || "Development" };
-    row.status = row.att.todo || row.ts.todo ? "ready" : "nothing";
+    if (att) {
+      if (iso >= today) row.skip = "today / future — use Mark In on Mynd";
+      else if (off) row.skip = i.holiday || MYDT[i.type];
+      else if (i.present) row.skip = `already present${i.inT ? " (in " + i.inT + ")" : ""}`;
+      else if (i.req) row.skip = `request #${i.req.id} already ${i.req.status.toLowerCase()}`;
+      else if (i.leave) row.skip = `on leave (${i.leave.status.toLowerCase()})`;
+      else row.todo = { text: `${myAmPm(P.inT)} – ${myAmPm(P.outT)}`, reason: P.reason, remarks: P.remarks || "" };
+    } else {
+      const secs = P.hours === "jira" ? jd.secs : P.hours === "avail" ? Math.round(i.avail * 3600) : Math.round(P.fixed * 3600);
+      if (i.ents.length) row.skip = `already ${fmtH(i.mins * 60)} (${i.ents.map((e) => e.project).join(", ").slice(0, 60)})`;
+      else if (off && !P.offDays) row.skip = i.holiday || MYDT[i.type];
+      else if (i.leave && /approv/i.test(i.leave.status) && !/pending/i.test(i.leave.status)) row.skip = "on leave";
+      else if (!secs) row.skip = P.hours === "jira" ? "no time logged in Jira" : "0 hours";
+      else if (secs > 24 * 3600) row.skip = "more than 24h";
+      else row.todo = { secs, desc: jd.desc || "Development" };
+    }
+    row.status = row.todo ? "ready" : "nothing";
     return row;
   });
-  myPlanDraw(label, act);
+  myPlanDraw();
 }
-function myPlanDraw(label) {
+function myPlanDraw() {
   const out = $("#myPlan"); if (!out || !MY.plan) return;
-  const n = MY.plan.filter((r) => r.status === "ready").length, nTs = MY.plan.filter((r) => r.ts.todo).length, nAtt = MY.plan.filter((r) => r.att.todo).length;
-  const tot = MY.plan.filter((r) => r.ts.todo).reduce((a, r) => a + r.ts.secs, 0);
-  out.innerHTML = `<div class="card my-plan"><div class="row-actions" style="margin:0 0 8px"><h4 style="margin:0">Preview</h4><span class="muted tiny">${nTs} timesheet entr${nTs === 1 ? "y" : "ies"} (${fmtH(tot)}) · ${nAtt} attendance request${nAtt === 1 ? "" : "s"}${MY.prefs.ts ? ` · ${esc(label || "")}` : ""}</span><span class="grow"></span>
-      <button class="primary" data-myact="apply" style="width:auto;margin:0" ${n && !MY.busy ? "" : "disabled"}>Apply to Mynd</button></div>
-    <table class="gl-tbl my-pt"><tr><th>Day</th><th>Mynd today</th><th>Attendance</th><th>Timesheet</th><th>Status</th></tr>${MY.plan.map((r, k) => `<tr class="${r.status}">
+  const att = MY.planMode === "att", P = MY.prefs, ready = MY.plan.filter((r) => r.status === "ready"), tot = ready.reduce((a, r) => a + (r.todo?.secs || 0), 0);
+  const acts = MY.meta.acts, ag = MY.meta.accts[P.act], projs = Object.entries(MY.meta.projs).find(([k]) => k.startsWith(`${P.act}|${P.acc}|`))?.[1];
+  const label = att ? `${myAmPm(P.inT)} – ${myAmPm(P.outT)} · reason “${P.reason}”` : `${myNameOf(acts, P.act)} · ${myNameOf(ag?.accounts, P.acc)} · ${myNameOf(projs, P.proj)} · ${myNameOf(ag?.groups, P.grp)} / ${myNameOf(MY.meta.subs[P.grp], P.sub)}`;
+  const done = MY.plan.some((r) => r.proof || r.error);
+  out.innerHTML = `<div class="card my-plan"><div class="row-actions" style="margin:0 0 8px"><h4 style="margin:0">${att ? "🕘 Past attendance" : "📝 Timesheet"} — ${done ? "result" : "preview"}</h4>
+      <span class="muted tiny">${ready.length} day${ready.length === 1 ? "" : "s"} to send${att ? "" : ` · ${fmtH(tot)}`} · ${esc(label)}</span><span class="grow"></span>
+      ${ready.length && !MY.busy ? `<button class="primary" data-myact="apply" style="width:auto;margin:0">Apply ${ready.length} day${ready.length === 1 ? "" : "s"} to Mynd</button>` : MY.busy ? '<span class="spin"></span>' : ""}</div>
+    <table class="gl-tbl my-pt"><tr><th>Day</th><th>Mynd</th><th>Jira work that day</th><th>${att ? "Request" : "Timesheet entry"}</th><th>Proof from Mynd</th></tr>${MY.plan.map((r, k) => `<tr class="${r.status}">
       <td class="nowrap"><b>${esc(prettyDate(r.iso))}</b><small class="muted">${DOW[(myD(r.iso).getDay() + 6) % 7]}</small></td>
-      <td class="tiny">${esc(r.i.status || MYDT[r.i.type] || "")}${r.i.mins ? `<small>🗒 ${fmtH(r.i.mins * 60)}</small>` : ""}${r.jd.secs ? `<small>🔷 Jira ${fmtH(r.jd.secs)}</small>` : ""}</td>
-      <td class="tiny">${r.att.todo ? `<span class="eff high">request</span> ${esc(r.att.text)}` : `<span class="muted">${esc(r.att.skip)}</span>`}</td>
-      <td class="tiny">${r.ts.todo ? `<span class="eff good">${esc(myHM(r.ts.secs))}h</span> <textarea class="my-desc" data-myk="${k}" rows="2">${esc(r.ts.desc)}</textarea>` : `<span class="muted">${esc(r.ts.skip)}</span>`}</td>
-      <td class="tiny nowrap">${r.result ? r.result : r.status === "ready" ? "ready" : '<span class="muted">nothing to do</span>'}</td></tr>`).join("")}</table></div>`;
-  out.querySelectorAll(".my-desc").forEach((t) => t.addEventListener("input", () => { MY.plan[+t.dataset.myk].ts.desc = t.value; }));
+      <td class="tiny">${esc(r.i.status || MYDT[r.i.type] || "")}${r.i.inT ? `<small>in ${esc(r.i.inT)}</small>` : ""}${r.i.mins ? `<small>🗒 ${fmtH(r.i.mins * 60)}</small>` : ""}</td>
+      <td class="tiny my-jw">${r.jd.items.length ? r.jd.items.slice(0, 4).map((x) => `<div><b>${esc(x.key)}</b> ${esc(secsToDur(x.secs))} <span class="muted">${esc(x.summary.slice(0, 60))}</span></div>`).join("") : '<span class="muted">no Jira worklog</span>'}</td>
+      <td class="tiny">${r.todo ? (att ? `<span class="eff high">request</span> ${esc(r.todo.text)}<small>${esc(r.todo.reason)}${r.todo.remarks ? " · " + esc(r.todo.remarks) : ""}</small>`
+        : `<span class="eff good">${esc(myHM(r.todo.secs))}h</span>${r.proof ? `<small>${esc(r.todo.desc)}</small>` : `<textarea class="my-desc" data-myk="${k}" rows="2">${esc(r.todo.desc)}</textarea>`}`) : `<span class="muted">skip — ${esc(r.skip)}</span>`}</td>
+      <td class="tiny">${r.proof ? `<span class="st-success">✓ ${r.proof}</span>` : r.error ? `<span class="st-failed">✕ ${esc(r.error)}</span>` : r.running ? '<span class="spin"></span> sending…' : r.status === "ready" ? '<span class="muted">not sent yet</span>' : ""}</td></tr>`).join("")}</table>
+    ${done ? '<p class="muted tiny" style="margin:8px 0 0">“Proof” is read back from Mynd after sending (request number / timesheet entry id) — not just the answer to the click.</p>' : ""}</div>`;
+  out.querySelectorAll(".my-desc").forEach((t) => t.addEventListener("input", () => { MY.plan[+t.dataset.myk].todo.desc = t.value; }));
 }
+
+// ================= apply =================
 async function myApply() {
-  const P = MY.prefs, todo = MY.plan.filter((r) => r.status === "ready");
+  const P = MY.prefs, att = MY.planMode === "att", todo = MY.plan.filter((r) => r.status === "ready");
   if (!todo.length || MY.busy) return;
-  const nTs = todo.filter((r) => r.ts.todo).length, nAtt = todo.filter((r) => r.att.todo).length;
-  if (!await uiConfirm(`Send to Mynd now?\n\n${nTs ? `• ${nTs} timesheet entr${nTs === 1 ? "y" : "ies"}\n` : ""}${nAtt ? `• ${nAtt} past attendance request${nAtt === 1 ? "" : "s"} (they go to your manager for approval)` : ""}`, { title: "Apply to Mynd", ok: "Apply", danger: false })) return;
+  if (!await uiConfirm(att ? `Send ${todo.length} past-attendance request${todo.length === 1 ? "" : "s"} to Mynd?\n\nReason: ${P.reason}\nThey go to ${MY.approver || "your manager"} for approval.` : `Save ${todo.length} timesheet entr${todo.length === 1 ? "y" : "ies"} in Mynd?\n\nThe week still needs Submit afterwards.`, { title: att ? "Apply past attendance" : "Apply timesheet", ok: "Apply", danger: false })) return;
+  if (att && MY.oldAgent) return toast("Update the JiraTime Mynd Agent bookmark first (see the yellow box)");
   MY.busy = true; myPlanDraw();
   const uidv = await myWho().catch((e) => { toast(e.message); return ""; }); if (!uidv) { MY.busy = false; return myPlanDraw(); }
-  const act = MY.meta.acts.find((a) => a.id === P.act), acc = MY.meta.accts[P.act]?.accounts.find((a) => a.id === P.acc);
+  const act = MY.meta.acts?.find((a) => a.id === P.act);
   for (const r of todo) {
-    const res = [];
-    if (r.att.todo) {
-      try {
-        let salt = MY.salt;
-        if (!salt) { const pg = await myCall({ type: "MY_PAGE", path: "/asperm/servlet/ggs.erm.beans.web.ODRequest" }); salt = (String(pg?.text || "").match(/csrfPreventionSalt["'\s]*(?:value)?\s*[=:]\s*["']?([A-Za-z0-9_-]{8,})/) || [])[1] || ""; MY.salt = salt; }
-        if (!salt) throw new Error("security code (csrf) not found — open “Mark In at an earlier time” in the Mynd tab once, then click the bookmark again");
-        const chk = myXml(await myPost("setup1.pastAttendenceN", { mode: "chekValidInOutDateTime", startdate: mySlash(r.iso), indate: mySlash(r.iso), outdate: mySlash(r.iso), hhmm_in: myAmPm(P.inT), hhmm_out: myAmPm(P.outT), applied_by: uidv }));
-        if (xv(chk.documentElement, "date_validity") === "0") throw new Error("Mynd says the in/out time is not valid for this day");
-        await myPost("setup1.pastAttendenceN", { csrfPreventionSalt: salt, mode: "pastinsert", startdate: mySlash(r.iso), indatetime: `${r.iso} ${P.inT}:00`, outdatetime: P.outT, todate: mySlash(r.iso), exclude_weekly_off_holiday: "N", exclude_leave_days: "N", applied_by: uidv });
-        res.push('<span class="st-success">✓ attendance requested</span>');
-      } catch (e) { res.push(`<span class="st-failed">✕ attendance: ${esc(e.message)}</span>`); }
-    }
-    if (r.ts.todo) {
-      try {
+    r.running = true; myPlanDraw();
+    try {
+      if (att) {
+        const [ih, im] = P.inT.split(":").map(Number), [oh, om] = P.outT.split(":").map(Number);
+        const res = await myCall({ type: "MY_PASTFORM", data: { date: mySlash(r.iso), inH: ih % 12 || 12, inM: im, inAP: ih >= 12 ? "pm" : "am", outH: oh % 12 || 12, outM: om, outAP: oh >= 12 ? "pm" : "am", reason: P.reason, remarks: P.remarks || "" } }, 90000);
+        if (!res?.ok) throw new Error(res?.error || "Mynd form failed");
+        const bad = (res.alerts || []).find((m) => !/success|submitted|saved|sent/i.test(m));
+        await sleep(1200); await myLoadRequests();
+        const q = MY.requests.find((x) => /OD_PA|Past/i.test(x.type) && x.from === r.iso && !/reject|cancel/i.test(x.status));
+        if (!q) throw new Error(bad ? `Mynd said: ${bad}` : "Submitted, but the request does not appear in My requests — check Mynd");
+        r.proof = `request #${esc(q.id)} · ${esc(q.status)} · ${esc(q.approver || "")}`;
+      } else {
         const mon = myMon(r.iso), sun = ymdOf(addDays(myD(mon), 6));
-        const x = myXml(await myPost("timesheet.TimeSheetAjaxS", { mode: "insertTimesheetRecord", ts_user_id: uidv, tsd_date: myDMY(r.iso), ts_start_date: mon, ts_end_date: myLoose(sun), ts_week_no: isoWeek(mon), tsd_time: myHM(r.ts.secs), tsd_bill_time: "",
-          tsd_act_type_id: act.id, tsd_acct_id: P.acc, tsd_proj_id: P.proj, tsd_mile_id: 0, tsd_agrp_id: P.grp, tsd_asgrp_id: P.sub, tsd_desc: r.ts.desc.slice(0, 950), acc_mgr_id: 0, proj_mgr_id: 0, tsd_bill_flag: 0, act_tsk_id_str_arr: "" }));
+        const x = myXml(await myPost("timesheet.TimeSheetAjaxS", { mode: "insertTimesheetRecord", ts_user_id: uidv, tsd_date: myDMY(r.iso), ts_start_date: mon, ts_end_date: myLoose(sun), ts_week_no: isoWeek(mon), tsd_time: myHM(r.todo.secs), tsd_bill_time: "",
+          tsd_act_type_id: act.id, tsd_acct_id: P.acc, tsd_proj_id: P.proj, tsd_mile_id: 0, tsd_agrp_id: P.grp, tsd_asgrp_id: P.sub, tsd_desc: r.todo.desc.slice(0, 950), acc_mgr_id: 0, proj_mgr_id: 0, tsd_bill_flag: 0, act_tsk_id_str_arr: "" }));
         const tid = xv(x.documentElement, "timesheet_id"); if (!tid || tid === "0") throw new Error(x.documentElement?.textContent.trim().slice(0, 160) || "Mynd did not save the entry");
-        res.push(`<span class="st-success">✓ ${esc(myHM(r.ts.secs))}h saved</span>`);
-        void acc;
-      } catch (e) { res.push(`<span class="st-failed">✕ timesheet: ${esc(e.message)}</span>`); }
-    }
-    r.result = res.join("<br>"); r.status = /st-failed/.test(r.result) ? "failed" : "done"; myPlanDraw();
+        await myLoadWeeks().catch(() => {});
+        const w = await myLoadWeek(mon, true), e = w.entries.find((y) => y.id === tid) || w.entries.find((y) => y.date === r.iso);
+        if (!e) throw new Error(`Mynd answered entry ${tid}, but it is not in the week when read back`);
+        r.proof = `entry #${esc(e.id)} · ${fmtH(e.mins * 60)} · ${esc(e.project || "")} · week ${isoWeek(mon)} ${esc(MY.weeks?.find((y) => y.start === mon)?.status || "")}`;
+      }
+      r.status = "done";
+    } catch (e) { r.error = e.message; r.status = "failed"; }
+    r.running = false; myPlanDraw();
   }
   MY.busy = false; MY.wk = {}; MY.cal = {};
+  for (const r of todo) if (r.status === "done") mySel().delete(r.iso);
   await Promise.all([myLoadWeeks(), myLoadRequests()]).catch(() => {});
-  const okAtt = todo.filter((r) => r.att.todo).filter((r) => MY.requests.some((q) => /OD_PA|Past/i.test(q.type) && q.from === r.iso));
-  for (const r of todo.filter((x) => x.att.todo && /attendance requested/.test(x.result) && !okAtt.includes(x))) r.result = r.result.replace("✓ attendance requested", "⚠ attendance sent, but not in “My requests” yet — check Mynd");
-  const keepPlan = $("#myPlan")?.innerHTML; myRender(); if ($("#myPlan")) $("#myPlan").innerHTML = keepPlan || ""; myPlanDraw();
-  toast(`Mynd: ${todo.filter((r) => r.status === "done").length} day(s) done${todo.some((r) => r.status === "failed") ? ", some failed — see the table" : ""}. Submit the week in Mynd when it is complete.`);
+  const keep = MY.plan, mode = MY.planMode; myRender(); MY.plan = keep; MY.planMode = mode; myPlanDraw();
+  const ok = todo.filter((r) => r.status === "done").length;
+  toast(`Mynd: ${ok} of ${todo.length} done${ok < todo.length ? " — see the reasons in the table" : ""}${!att && ok ? ". Press Submit next to the week when it is complete." : ""}`);
+}
+async function mySubmitWeek(monday) {
+  const w = MY.weeks?.find((x) => x.start === monday);
+  if (!await uiConfirm(`Submit the timesheet of week ${w?.week || isoWeek(monday)} (${prettyDate(monday)} – ${prettyDate(ymdOf(addDays(myD(monday), 6)))}, ${w?.hours ?? "?"}h) for approval?\n\nAfter submitting it can no longer be changed in Mynd.`, { title: "Submit week", ok: "Submit", danger: false })) return;
+  if (MY.oldAgent) return toast("Update the JiraTime Mynd Agent bookmark first (see the yellow box)");
+  toast("Submitting in Mynd…");
+  try {
+    const r = await myCall({ type: "MY_SUBMITWEEK", monday }, 120000);
+    if (!r?.ok) throw new Error(r?.error || "Submit failed");
+    await sleep(1500); await myLoadWeeks();
+    const now = MY.weeks.find((x) => x.start === monday);
+    if (now && /draft|saved|new/i.test(now.status)) throw new Error(`Mynd still shows the week as ${now.status}${r.alerts?.length ? ` — Mynd said: ${r.alerts.join(" / ")}` : ""}`);
+    toast(`✓ Week submitted — Mynd now shows: ${now?.status || "submitted"}`);
+  } catch (e) { await uiDialog({ title: "Week not submitted", message: e.message + "\n\nYou can still use “Open in Mynd” and press Submit there.", cancel: "", ok: "OK" }); }
+  myRender();
 }
 
 (function myInit() {
   const view = $("#view-mynd"); if (!view) return;
   view.addEventListener("click", async (e) => {
-    const d = e.target.closest("[data-myd]"); if (d) { const iso = d.dataset.myd; MY.sel.has(iso) ? MY.sel.delete(iso) : MY.sel.add(iso); myCalDraw(); return; }
+    const d = e.target.closest("[data-myd]"); if (d) { const iso = d.dataset.myd, sel = mySel(); sel.has(iso) ? sel.delete(iso) : sel.add(iso); myCalDraw(); return; }
     const b = e.target.closest("[data-myact]"); if (!b) return;
     const [a, arg] = b.dataset.myact.split(/:(.*)/s);
     if (a === "prev" || a === "next") { const t = new Date(MY.y, MY.m + (a === "next" ? 1 : -1), 1); MY.y = t.getFullYear(); MY.m = t.getMonth(); myCalDraw(); myMonthData().then(myCalDraw); }
-    else if (a === "selnone") { MY.sel.clear(); myCalDraw(); }
-    else if (a === "selabsent" || a === "seljira") {
-      const today = todayStr(), n = new Date(MY.y, MY.m + 1, 0).getDate();
+    else if (a === "mode") { MY.mode = arg; MY.plan = null; myRender(); }
+    else if (a === "selnone") { mySel().clear(); myCalDraw(); }
+    else if (a === "selauto") {
+      const n = new Date(MY.y, MY.m + 1, 0).getDate(), sel = mySel(); let added = 0;
       for (let k = 1; k <= n; k++) { const iso = ymd(MY.y, MY.m, k), i = myDayInfo(iso); if (i.type === "WO" || i.type === "H") continue;
-        if (a === "selabsent" ? iso < today && i.absent && !i.present && !i.req && !i.leave : !i.mins && (monthData(iso).byDate[iso]?.secs || 0) > 0) MY.sel.add(iso); }
-      myCalDraw(); if (!MY.sel.size) toast(a === "selabsent" ? "No absent days without a request this month" : "No days with Jira time that are missing in Mynd");
+        if (MY.mode === "att" ? myCanAtt(iso, i) && i.absent : !i.mins && (monthData(iso).byDate[iso]?.secs || 0) > 0) { sel.add(iso); added++; } }
+      myCalDraw(); if (!added) toast(MY.mode === "att" ? "No absent days without a request this month" : "No days with Jira time that are missing in Mynd");
     }
+    else if (a === "submitweek") mySubmitWeek(arg);
     else if (a === "reload") { MY.wk = {}; MY.cal = {}; await myAfterConnect(); }
     else if (a === "preview") myPreview();
     else if (a === "apply") myApply();
