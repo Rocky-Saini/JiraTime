@@ -175,7 +175,7 @@ function myJiraDay(iso) {
 }
 
 // ================= page =================
-const MY_AGENT_VERSION = 8;
+const MY_AGENT_VERSION = 9;
 function myPill() {
   const p = $("#myPill"); if (!p) return;
   p.className = "pill " + (MYA.ready ? "ok" : "warn");
@@ -415,7 +415,7 @@ async function mySendTs(iso, secs, desc, uidv) {
  *  Mynd's own "My timesheets" list is then read to prove it. Progress from the agent is shown while it works. */
 async function mySendSubmit(w) {
   const monday = w.monday;
-  if (MY.oldAgent) throw new Error("update the JiraTime Mynd Agent bookmark first (agent v8 is needed to submit weeks)");
+  if (MY.oldAgent) throw new Error("update the JiraTime Mynd Agent bookmark first (agent v9 is needed to submit weeks)");
   const poll = setInterval(async () => { try { const p = await myCall({ type: "MY_PING" }, 3000); if (p?.progress) { w.progress = p.progress.replace(/ · [^·]*$/, ""); myPlanDraw(); } } catch { /* busy */ } }, 2500);
   let r;
   try { r = await myCall({ type: "MY_SUBMITWEEK", monday, week: MY.weeks?.find((x) => x.start === monday)?.week || isoWeek(monday) }, 150000); }
@@ -432,7 +432,7 @@ async function mySendSubmit(w) {
   w.progress = "";
   if (!now || /draft|saved|new/i.test(now.status)) {
     const said = (r?.alerts?.length ? ` — Mynd said: ${r.alerts.join(" / ")}` : "")
-      + (r?.ok ? ` · details for JiraTime support: pressed [${r.button || "?"}], Mynd calls after it [${(r.calls || []).join(", ") || "none"}], answered ${r.confirmed || 0} question(s), went via ${r.path || "?"}${r.confUrl ? ` [${r.confUrl}]` : ""}, buttons on the page [${r.buttons || "?"}]${r.code ? `, Submit code [${r.code}]` : ""}` : "");
+      + (r?.ok ? ` · details for JiraTime support: pressed [${r.button || "?"}], Mynd calls after it [${(r.calls || []).join(", ") || "none"}], week hours ${r.hours ?? "?"}, answered ${r.confirmed || 0} question(s)${r.asked?.length ? ` [${r.asked.join(" / ")}]` : ""}, went via ${r.path || "?"}${r.confUrl ? ` [${r.confUrl}]` : ""}, buttons on the page [${r.buttons || "?"}]${r.code ? `, Submit code [${r.code}]` : ""}` : "");
     throw new Error(!r?.ok ? `${r?.error || "Submit failed"}${said}` : `Submit was pressed, but Mynd still shows the week as ${now?.status || "not started"}${said}`);
   }
   myHist.add({ kind: "submit", date: monday, ref: now.tsId, status: now.status, detail: `week ${now.week} · ${now.hours}h` });
@@ -572,7 +572,7 @@ function myPlanDraw() {
     <table class="gl-tbl my-pt">${pl.weeks.map((w, k) => `<tr class="${w.proof ? "done" : w.error ? "failed" : ""}"><td>${!w.proof && !w.missing.length && step === "submit" ? `<input type="checkbox" data-mywk="${k}" ${w.on ? "checked" : ""}>` : ""}</td>
       <td><b>Week ${w.week}</b><small class="muted">${esc(prettyDate(w.monday))} – ${esc(prettyDate(ymdOf(addDays(myD(w.monday), 6))))}</small></td><td class="tiny">${esc(w.status)}</td>
       <td class="tiny">${w.missing.length ? `<span class="muted">not complete — no entry for ${w.missing.map((d) => esc(prettyDate(d).slice(0, 6))).join(", ")}</span>` : "all working days filled"}</td>
-      <td class="tiny">${w.proof ? `<span class="st-success">✓ ${w.proof}</span>` : w.error ? `<span class="st-failed">✕ ${esc(w.error)}</span>` : w.running ? `<span class="spin"></span> submitting…${mySecs(w)}${w.progress ? `<small class="muted">${esc(w.progress)}</small>` : ""}` : ""}</td></tr>`).join("")}</table>`
+      <td class="tiny">${w.proof ? `<span class="st-success">✓ ${w.proof}</span>` : w.error ? `<span class="st-failed">✕ ${esc(w.error)}</span><div style="margin-top:6px"><button class="small primary-s" data-myact="assist:${k}" title="Opens the week in a new Mynd tab; you press Submit → Yes, JiraTime watches until Mynd shows it as submitted">🖐 Submit it in Mynd — JiraTime watches</button></div>` : w.running ? `<span class="spin"></span> submitting…${mySecs(w)}${w.progress ? `<small class="muted">${esc(w.progress)}</small>` : ""}` : ""}</td></tr>`).join("")}</table>`
     : kind === "submit" ? '<div class="my-ok">✅ No draft week to submit in this period — every week is already submitted, or not over yet.</div>' : "";
   const misHtml = pl.mis?.length ? `<details class="my-mis"><summary>⚖ ${pl.mis.length} day${pl.mis.length === 1 ? "" : "s"} with fewer hours in Mynd than in Jira</summary><table class="gl-tbl">${pl.mis.map((m) => `<tr><td>${esc(prettyDate(m.iso))}</td><td>Mynd ${fmtH(m.mynd)}</td><td>Jira ${fmtH(m.jira)}</td><td class="muted tiny">already in Mynd — change it there if needed</td></tr>`).join("")}</table></details>` : "";
   const notesHtml = pl.notes?.length ? `<details class="my-mis"><summary>⏭ ${pl.notes.length} day${pl.notes.length === 1 ? "" : "s"} left out — already applied, leave or holiday</summary><table class="gl-tbl">${pl.notes.map((r) => `<tr><td>${esc(prettyDate(r.iso))}</td><td class="muted tiny">${esc(r.skip)}</td></tr>`).join("")}</table></details>` : "";
@@ -645,6 +645,27 @@ async function mySubmitWeeks() {
     clearInterval(tick); w.running = false; myPlanDraw();
   }
   MY.busy = false; pl.step = "done"; myPlanDraw(); myDoneToast(pl); myRefreshPage();
+}
+/** Backup that always works: the user presses Submit → Yes in a Mynd tab, JiraTime reads My timesheets until the week is submitted. */
+async function myAssist(k) {
+  const pl = MY.plan, w = pl?.weeks?.[k]; if (!w || MY.busy) return;
+  // opened from this click (not by the agent), so the browser never blocks it; the linked Mynd tab stays as it is
+  const tab = window.open(myBase() + "/asperm/servlet/ggs.erm.servlet.timesheet.TimeSheetS?mode=createTimesheet", "jtm-mynd-view");
+  if (!tab) return toast("The browser blocked the new tab — allow pop-ups for this site");
+  toast(`Mynd opened in a new tab: go to week ${w.week}, press Submit, then Yes`);
+  w.error = ""; w.running = true; w.t0 = Date.now(); w.progress = `in the new Mynd tab: week ${w.week} → Submit → Yes. JiraTime is watching…`; MY.busy = true; myPlanDraw();
+  const tick = setInterval(myPlanDraw, 1000);
+  try {
+    for (let i = 0; i < 100 && !w.proof; i++) {
+      await sleep(3000); await myLoadWeeks().catch(() => {});
+      const now = MY.weeks?.find((x) => x.start === w.monday);
+      if (now && !/draft|saved|new/i.test(now.status)) {
+        w.status = now.status; w.proof = `week ${now.week} · ${now.hours}h · now “${esc(now.status)}”`;
+        myHist.add({ kind: "submit", date: w.monday, ref: now.tsId, status: now.status, detail: `week ${now.week} · ${now.hours}h · submitted in Mynd` });
+      }
+    }
+    if (!w.proof) w.error = "Still a draft after 5 minutes — submit it in Mynd, then press ⟳ Check status in History";
+  } finally { clearInterval(tick); w.running = false; w.progress = ""; MY.busy = false; myPlanDraw(); myRefreshPage(); }
 }
 async function mySubmitWeek(monday) {
   if (MY.busy) return toast("Still sending to Mynd — wait for it to finish");
@@ -728,6 +749,7 @@ async function myHistChange(act, id) {
       else if (a === "hide") { if (MY.plan) MY.plan.hidden = true; closeModal(); toast("Still sending to Mynd in the background — the result opens here when it is done"); }
       else if (a === "apply") myApply(); else if (a === "submitweeks") mySubmitWeeks();
       else if (a.startsWith("stage:") && !MY.busy) myStage(a.slice(6));
+      else if (a.startsWith("assist:")) myAssist(+a.slice(7));
       return;
     }
   });

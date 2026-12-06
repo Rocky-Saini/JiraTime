@@ -6,7 +6,7 @@
 (function () {
   "use strict";
   var APP_ORIGIN = "__APP_ORIGIN__";
-  var VERSION = 8;
+  var VERSION = 9;
   var host = APP_ORIGIN.replace(/^https?:\/\//, "");
   var st = window.__JTM_STATE = window.__JTM_STATE || { acked: false, timer: null };
   st.progress = st.progress || "";
@@ -352,13 +352,25 @@
     }
     if (readOnly) return { ok: true, week: wk, canSubmit: !!hit };
     if (!hit) return { ok: false, error: "Mynd shows no Submit button for " + (wk || monday) + " (already submitted, or not every day is filled?). Buttons seen: " + buttons(f) };
+    // Mynd fills the week's hours (tot_avail_hrs) a moment after the page appears; submit_ts() sends that number to the
+    // confirmation box (hidden_total_hours). Pressing Submit too early sends 0 hours and Mynd does not submit the week.
+    prog("waiting for Mynd to load the week's hours");
+    var hrs = 0;
+    for (var tw = Date.now(); Date.now() - tw < 25000 && left() > 40000;) {
+      var hv; try { hv = hit.doc.defaultView.tot_avail_hrs; } catch (e) { hv = undefined; }
+      if (+hv > 0) { hrs = +hv; break; }
+      if (hv === undefined && Date.now() - tw > 5000) break;          // another Mynd version without that variable
+      await sleep(400);
+      var again = findSubmit(f); if (again) hit = again;                  // the page may have redrawn the button
+    }
+    await sleep(1500);
     // 3) press Submit. Mynd's submit_ts() first shows its own "Are you sure you want to submit…" box (OK / Cancel)
     //    and then opens TimeSheetS?mode=confirmation&… — the week is only submitted on that confirmation page.
     var subWin = hit.doc.defaultView, fnName = (String(hit.btn.getAttribute("onclick") || "").match(/([A-Za-z_$][\w$]*)\s*\(/) || [])[1] || "", fnSrc = "";
     try { if (fnName && typeof subWin[fnName] === "function") fnSrc = String(subWin[fnName]); } catch (e) { /* */ }
     var code = fnSrc.replace(/\s+/g, " ").slice(0, 1500), confUrl = confirmationUrl(subWin, fnSrc, hit.doc);
     var btnInfo = (hit.btn.tagName + " " + (hit.btn.value || txt(hit.btn)) + " onclick=" + String(hit.btn.getAttribute("onclick") || "").slice(0, 80)).trim();
-    var before = okButtons(f), clicked = [hit.btn], yes = 0, navigated = false, path = "page";
+    var before = okButtons(f), clicked = [hit.btn], yes = 0, navigated = false, path = "page", asked = [];
     prog("pressing Submit for " + (wk || monday));
     spy(f); f.msgs = []; var restore = quietTop(f);
     var nav = waitNav(f, Math.max(5000, left() - 3000)); nav.then(function (x) { navigated = navigated || x; });
@@ -368,20 +380,26 @@
       while (Date.now() - t1 < 20000 && left() > 25000 && !navigated) {
         await sleep(700); spy(f); tickDialogs(f);
         var fresh = okButtons(f).filter(function (b) { return before.indexOf(b) < 0 && clicked.indexOf(b) < 0; });
-        if (fresh.length && yes < 3) { yes++; clicked.push(fresh[0]); prog("answering Mynd's question (" + (fresh[0].value || txt(fresh[0])) + ")"); fresh[0].click(); continue; }
+        if (fresh.length && yes < 3) {
+          yes++; clicked.push(fresh[0]);
+          var fb = fresh[0], where = ""; try { where = String(fb.ownerDocument.location.search).match(/mode=\w+/)[0]; } catch (e) { /* */ }
+          asked.push((fb.value || txt(fb)) + (where ? " in " + where : "") + " onclick=" + String(fb.getAttribute("onclick") || "").slice(0, 120));
+          prog("answering Mynd's question (" + (fb.value || txt(fb)) + ")"); fb.click(); continue;
+        }
         if (f.msgs.length && Date.now() - t1 > 3000) break;
         if (Date.now() - t1 > 10000) break;
       }
       await sleep(1200);
     } finally { restore(); }
     prog("checking the week in Mynd");
-    var status = await weekStatus(monday);
-    if (draft(status)) {
+    var status = "";
+    for (var k = 0; k < 6 && left() > 8000; k++) { status = await weekStatus(monday); if (!draft(status)) break; await sleep(2000); }
+    if (draft(status) && hrs > 0) {
       var onConf = false; try { onConf = /mode=confirmation/i.test(f.contentWindow.location.href); } catch (e) { /* */ }
       if (!onConf && confUrl && left() > 15000) { prog("opening Mynd's confirmation page"); f = await frame(confUrl, "jtm-frame-ts", Math.min(25000, left() - 5000), true); f.msgs = []; onConf = true; }
       if (onConf) { path = "confirmation"; yes += await confirmPage(f, monday, left, spy); status = await weekStatus(monday); }
     }
-    return { ok: true, week: wk, navigated: navigated, confirmed: yes, path: path, status: status, confUrl: confUrl ? confUrl.split("?")[1].replace(/contextUserId=\d+/, "contextUserId=…").slice(0, 200) : "",
+    return { ok: true, week: wk, navigated: navigated, confirmed: yes, path: path, status: status, hours: hrs, asked: asked, confUrl: confUrl ? confUrl.split("?")[1].replace(/contextUserId=\d+/, "contextUserId=…").slice(0, 200) : "",
       alerts: f.msgs.slice(), calls: calls.slice(0, 12), button: btnInfo, buttons: buttons(f), code: code };
     }
   }
